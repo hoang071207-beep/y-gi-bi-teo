@@ -3,17 +3,22 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  FilePlus2,
   Layers,
   Plus,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
 import type { FlashcardItem, QuizPack, Subject } from '../types/study';
+import { parseBulkFlashcards } from '../utils/flashcardParser';
 
 interface FlashcardStudioProps {
   flashcards: FlashcardItem[];
   quizzes: QuizPack[];
   onAddFlashcard: (item: Omit<FlashcardItem, 'id' | 'createdAt' | 'mastered'>) => void;
+  onAddBulkFlashcards: (
+    items: Array<Omit<FlashcardItem, 'id' | 'createdAt' | 'mastered'>>
+  ) => void;
   onImportFromQuiz: (quizId: string) => void;
   onToggleMastered: (id: string) => void;
   onDeleteFlashcard: (id: string) => void;
@@ -31,28 +36,44 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
   flashcards,
   quizzes,
   onAddFlashcard,
+  onAddBulkFlashcards,
   onImportFromQuiz,
   onToggleMastered,
   onDeleteFlashcard,
 }) => {
   const [subjectFilter, setSubjectFilter] = useState<Subject | 'Tất cả'>('Tất cả');
-  const [showMasteredOnly, setShowMasteredOnly] = useState<'pending' | 'all'>('pending');
+  const [statusFilter, setStatusFilter] = useState<'pending' | 'mastered' | 'all'>(
+    'pending'
+  );
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
 
   const [showAddForm, setShowAddForm] = useState(false);
+  const [addMode, setAddMode] = useState<'single' | 'bulk'>('single');
   const [newSubject, setNewSubject] = useState<Subject>('Sinh học');
   const [newFront, setNewFront] = useState('');
   const [newBack, setNewBack] = useState('');
+  const [bulkText, setBulkText] = useState('');
   const [selectedQuizId, setSelectedQuizId] = useState(quizzes[0]?.id ?? '');
 
+  const parsedBulk = useMemo(
+    () => parseBulkFlashcards(bulkText, newSubject),
+    [bulkText, newSubject]
+  );
+
+  const subjectScopedCards = useMemo(() => {
+    return flashcards.filter(
+      (card) => subjectFilter === 'Tất cả' || card.subject === subjectFilter
+    );
+  }, [flashcards, subjectFilter]);
+
   const filteredCards = useMemo(() => {
-    return flashcards.filter((card) => {
-      if (subjectFilter !== 'Tất cả' && card.subject !== subjectFilter) return false;
-      if (showMasteredOnly === 'pending' && card.mastered) return false;
+    return subjectScopedCards.filter((card) => {
+      if (statusFilter === 'pending' && card.mastered) return false;
+      if (statusFilter === 'mastered' && !card.mastered) return false;
       return true;
     });
-  }, [flashcards, subjectFilter, showMasteredOnly]);
+  }, [subjectScopedCards, statusFilter]);
 
   const safeIndex =
     filteredCards.length > 0 ? Math.min(currentIndex, filteredCards.length - 1) : 0;
@@ -60,9 +81,11 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
 
   useEffect(() => {
     setIsFlipped(false);
-  }, [safeIndex, subjectFilter, showMasteredOnly]);
+  }, [safeIndex, subjectFilter, statusFilter]);
 
   const masteredCount = flashcards.filter((c) => c.mastered).length;
+  const scopedMasteredCount = subjectScopedCards.filter((c) => c.mastered).length;
+  const scopedPendingCount = subjectScopedCards.length - scopedMasteredCount;
 
   const handleCreateCard = (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +98,16 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
     setNewFront('');
     setNewBack('');
     setShowAddForm(false);
+  };
+
+  const handleCreateBulk = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (parsedBulk.items.length === 0) return;
+    onAddBulkFlashcards(parsedBulk.items);
+    setBulkText('');
+    setShowAddForm(false);
+    setStatusFilter('pending');
+    setCurrentIndex(0);
   };
 
   return (
@@ -101,55 +134,137 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
       </div>
 
       {showAddForm && (
-        <div className="grid grid-cols-1 gap-6 rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 lg:grid-cols-12">
-          <form onSubmit={handleCreateCard} className="space-y-3 lg:col-span-7">
-            <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">
-              Viết thẻ mới
-            </h2>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
-                Môn học
-                <select
-                  value={newSubject}
-                  onChange={(e) => setNewSubject(e.target.value as Subject)}
-                  className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
+        <div className="grid grid-cols-1 gap-6 rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5 sm:p-6 lg:grid-cols-12">
+          <div className="space-y-4 lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">
+                {addMode === 'single' ? 'Viết thẻ mới' : 'Nhập nhanh nhiều thẻ'}
+              </h2>
+              <div
+                className="flex items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1"
+                role="group"
+                aria-label="Chế độ tạo thẻ"
+              >
+                <button
+                  type="button"
+                  onClick={() => setAddMode('single')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    addMode === 'single'
+                      ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
+                      : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                  }`}
                 >
-                  <option value="Sinh học">Sinh học</option>
-                  <option value="Hóa học">Hóa học</option>
-                  <option value="Toán học">Toán học</option>
-                  <option value="Khác">Khác</option>
-                </select>
-              </label>
-              <label className="block text-xs font-medium text-[var(--color-ink-muted)] sm:col-span-2">
-                Mặt trước (Câu hỏi / Khái niệm)
-                <input
-                  type="text"
-                  value={newFront}
-                  onChange={(e) => setNewFront(e.target.value)}
-                  placeholder="Ví dụ: Điều kiện cân bằng Hardy-Weinberg?"
-                  className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
-                  required
-                />
-              </label>
+                  Từng thẻ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddMode('bulk')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    addMode === 'bulk'
+                      ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
+                      : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                  }`}
+                >
+                  <FilePlus2 className="h-3 w-3" aria-hidden="true" />
+                  <span>Nhập hàng loạt</span>
+                </button>
+              </div>
             </div>
-            <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
-              Mặt sau (Đáp án / Mẹo nhớ)
-              <textarea
-                rows={2}
-                value={newBack}
-                onChange={(e) => setNewBack(e.target.value)}
-                placeholder="Quần thể lớn, giao phối ngẫu nhiên, không đột biến, không chọn lọc, không di nhập gen."
-                className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
-                required
-              />
-            </label>
-            <button
-              type="submit"
-              className="rounded-lg bg-[var(--color-rose-med)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)]"
-            >
-              Lưu thẻ mới
-            </button>
-          </form>
+
+            {addMode === 'single' ? (
+              <form onSubmit={handleCreateCard} className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
+                    Môn học
+                    <select
+                      value={newSubject}
+                      onChange={(e) => setNewSubject(e.target.value as Subject)}
+                      className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
+                    >
+                      <option value="Sinh học">Sinh học</option>
+                      <option value="Hóa học">Hóa học</option>
+                      <option value="Toán học">Toán học</option>
+                      <option value="Khác">Khác</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-[var(--color-ink-muted)] sm:col-span-2">
+                    Mặt trước (Câu hỏi / Khái niệm)
+                    <input
+                      type="text"
+                      value={newFront}
+                      onChange={(e) => setNewFront(e.target.value)}
+                      placeholder="Ví dụ: Điều kiện cân bằng Hardy-Weinberg?"
+                      className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
+                      required
+                    />
+                  </label>
+                </div>
+                <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
+                  Mặt sau (Đáp án / Mẹo nhớ)
+                  <textarea
+                    rows={2}
+                    value={newBack}
+                    onChange={(e) => setNewBack(e.target.value)}
+                    placeholder="Quần thể lớn, giao phối ngẫu nhiên, không đột biến, không chọn lọc, không di nhập gen."
+                    className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
+                    required
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[var(--color-rose-med)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)]"
+                >
+                  Lưu thẻ mới
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleCreateBulk} className="space-y-3">
+                <label className="block text-xs font-medium text-[var(--color-ink-muted)] sm:max-w-[220px]">
+                  Áp dụng cho môn học
+                  <select
+                    value={newSubject}
+                    onChange={(e) => setNewSubject(e.target.value as Subject)}
+                    className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
+                  >
+                    <option value="Sinh học">Sinh học</option>
+                    <option value="Hóa học">Hóa học</option>
+                    <option value="Toán học">Toán học</option>
+                    <option value="Khác">Khác</option>
+                  </select>
+                </label>
+                <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
+                  Mỗi dòng một thẻ theo mẫu <code className="font-mono text-[var(--color-rose-med)]">Mặt trước | Mặt sau</code>
+                  <textarea
+                    rows={5}
+                    value={bulkText}
+                    onChange={(e) => setBulkText(e.target.value)}
+                    placeholder={`Ví dụ:\nEnzyme nối các đoạn Okazaki? | ADN ligase\nCông thức tính pH acid mạnh | pH = -lg[H+]\nĐạo hàm của ln(x) | 1/x (với x > 0)`}
+                    className="mt-1.5 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-3 font-mono text-xs leading-relaxed text-[var(--color-ink)]"
+                  />
+                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--color-ink-muted)] tabular-nums">
+                    Phát hiện{' '}
+                    <strong className="text-[var(--color-sage-med)]">
+                      {parsedBulk.items.length} thẻ hợp lệ
+                    </strong>
+                    {parsedBulk.skippedLines > 0 && (
+                      <span className="ml-1.5 text-[var(--color-amber-med)]">
+                        (bỏ qua {parsedBulk.skippedLines} dòng thiếu dấu |)
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={parsedBulk.items.length === 0}
+                    className="rounded-lg bg-[var(--color-rose-med)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)] disabled:opacity-45"
+                  >
+                    Thêm {parsedBulk.items.length} thẻ vào bộ nhớ
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
 
           <div className="space-y-3 border-t border-[var(--color-border-warm)] pt-4 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
             <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">
@@ -188,7 +303,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-4">
         <div
-          className="flex max-w-full items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1 overflow-x-auto"
+          className="flex items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1 overflow-x-auto"
           role="group"
           aria-label="Lọc thẻ theo môn"
         >
@@ -202,7 +317,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
               }}
               className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                 subjectFilter === subj
-                  ? 'bg-white text-[var(--color-ink)] shadow-xs'
+                  ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
                   : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
               }`}
             >
@@ -212,58 +327,74 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
         </div>
 
         <div
-          className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-[var(--color-surface-soft)] p-1"
+          className="flex items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1 overflow-x-auto"
           role="group"
           aria-label="Trạng thái thẻ"
         >
           <button
             type="button"
             onClick={() => {
-              setShowMasteredOnly('pending');
+              setStatusFilter('pending');
               setCurrentIndex(0);
             }}
             className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              showMasteredOnly === 'pending'
-                ? 'bg-white text-[var(--color-ink)] shadow-xs'
+              statusFilter === 'pending'
+                ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
                 : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
             }`}
           >
-            Thẻ cần ôn
+            Chưa thuộc ({scopedPendingCount})
           </button>
           <button
             type="button"
             onClick={() => {
-              setShowMasteredOnly('all');
+              setStatusFilter('mastered');
               setCurrentIndex(0);
             }}
             className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              showMasteredOnly === 'all'
-                ? 'bg-white text-[var(--color-ink)] shadow-xs'
+              statusFilter === 'mastered'
+                ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
                 : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
             }`}
           >
-            Tất cả thẻ
+            Đã thuộc ({scopedMasteredCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('all');
+              setCurrentIndex(0);
+            }}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              statusFilter === 'all'
+                ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
+                : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+            }`}
+          >
+            Tất cả ({subjectScopedCards.length})
           </button>
         </div>
       </div>
 
       {/* Interactive Flip Card */}
       {!currentCard ? (
-        <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-10 text-center">
+        <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-10 text-center">
           <h2 className="font-display text-xl font-semibold text-[var(--color-ink)]">
-            {showMasteredOnly === 'pending' && flashcards.length > 0
+            {statusFilter === 'pending' && flashcards.length > 0
               ? 'Bạn đã thuộc hết các thẻ trong mục này rồi!'
-              : 'Chưa có thẻ ghi nhớ nào'}
+              : statusFilter === 'mastered' && flashcards.length > 0
+                ? 'Chưa có thẻ nào được đánh dấu đã thuộc trong mục này'
+                : 'Chưa có thẻ ghi nhớ nào'}
           </h2>
           <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
-            Chuyển sang “Tất cả thẻ” để ôn lại hoặc tạo thêm thẻ mới từ đề thi có sẵn.
+            Chuyển sang “Tất cả” để xem toàn bộ hoặc nhập nhanh thêm thẻ mới.
           </p>
         </div>
       ) : (
         <div className="mx-auto max-w-2xl space-y-5">
-          <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5 sm:p-8">
+          <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-8">
             <div className="flex items-center justify-between gap-3">
-              <p className="min-w-0 break-words text-xs font-medium text-[var(--color-ink-muted)] tabular-nums">
+              <p className="text-xs font-medium text-[var(--color-ink-muted)] tabular-nums">
                 {currentCard.subject} · Thẻ {safeIndex + 1} / {filteredCards.length} ·{' '}
                 {currentCard.mastered ? 'Đã thuộc' : 'Đang ghi nhớ'}
               </p>
@@ -271,7 +402,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                 type="button"
                 onClick={() => onDeleteFlashcard(currentCard.id)}
                 aria-label="Xóa thẻ này"
-                className="shrink-0 rounded-lg p-1.5 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-rose-med)]"
+                className="rounded-lg p-1.5 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-rose-med)]"
               >
                 <Trash2 className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -280,12 +411,12 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
             <button
               type="button"
               onClick={() => setIsFlipped((f) => !f)}
-              className="mt-5 flex min-h-[210px] w-full flex-col items-center justify-center rounded-xl bg-[var(--color-surface-soft)] px-4 py-6 sm:px-6 sm:py-8 text-center transition-colors hover:bg-[var(--color-border-warm)]/45 focus-visible:outline-2 focus-visible:outline-[var(--color-rose-med)]"
+              className="mt-5 flex min-h-[210px] w-full flex-col items-center justify-center rounded-xl bg-[var(--color-surface-soft)] px-6 py-8 text-center transition-colors hover:bg-[var(--color-border-warm)]/45 focus-visible:outline-2 focus-visible:outline-[var(--color-rose-med)]"
             >
               <p className="text-xs font-semibold text-[var(--color-rose-med)]">
                 {isFlipped ? 'Đáp án & Mẹo ghi nhớ' : 'Câu hỏi / Khái niệm (Bấm để lật thẻ)'}
               </p>
-              <p className="mt-3 w-full max-w-xl min-w-0 break-words text-base sm:text-lg font-medium leading-relaxed text-[var(--color-ink)]">
+              <p className="mt-3 max-w-xl w-full break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
                 {isFlipped ? currentCard.back : currentCard.front}
               </p>
             </button>

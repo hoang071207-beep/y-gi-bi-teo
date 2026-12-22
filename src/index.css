@@ -20,6 +20,23 @@
   --color-amber-tint: #fef6e7;
 }
 
+html.dark {
+  color-scheme: dark;
+  --color-canvas: #181311;
+  --color-surface: #221b18;
+  --color-surface-soft: #2c231f;
+  --color-border-warm: #3f322c;
+  --color-ink: #f3eae2;
+  --color-ink-muted: #bba99e;
+  --color-rose-med: #cc596f;
+  --color-rose-med-hover: #da6b80;
+  --color-rose-tint: #352024;
+  --color-sage-med: #469b70;
+  --color-sage-tint: #1d2f26;
+  --color-amber-med: #e0a643;
+  --color-amber-tint: #332718;
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
@@ -27,6 +44,7 @@
     color: var(--color-ink);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   body {
@@ -43,6 +61,12 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 639px) {
+  input, select, textarea {
+    font-size: 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

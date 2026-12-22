@@ -20,7 +20,6 @@ import type {
   SubItemLabel,
   UserAnswer,
 } from '../types/study';
-import { getCachedAiExplanation } from '../utils/aiExplainCache';
 import { gradeQuizAttempt, isQuestionAnswered } from '../utils/quizScoring';
 
 interface QuizRunnerProps {
@@ -41,6 +40,8 @@ interface QuizRunnerProps {
   ) => Promise<string>;
   onOpenStudio: () => void;
   onBackToOverview: () => void;
+  persistedFlaggedIds?: Set<string>;
+  onToggleFlagQuestion?: (question: QuizQuestion, quizTitle: string) => void;
 }
 
 const DIAGNOSES: MistakeDiagnosis[] = [
@@ -60,6 +61,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   onExplainQuestion,
   onOpenStudio,
   onBackToOverview,
+  persistedFlaggedIds,
+  onToggleFlagQuestion,
 }) => {
   const [answers, setAnswers] = useState<Record<string, UserAnswer>>({});
   const [flaggedIds, setFlaggedIds] = useState<Set<string>>(new Set());
@@ -201,14 +204,18 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     }));
   };
 
-  const toggleFlag = (qId: string) => {
+  const toggleFlag = (question: QuizQuestion) => {
     setFlaggedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(qId)) next.delete(qId);
-      else next.add(qId);
+      if (next.has(question.id)) next.delete(question.id);
+      else next.add(question.id);
       return next;
     });
+    onToggleFlagQuestion?.(question, activeQuiz.title);
   };
+
+  const isQuestionFlagged = (qId: string) =>
+    persistedFlaggedIds ? persistedFlaggedIds.has(qId) : flaggedIds.has(qId);
 
   // Results View
   if (attemptResult) {
@@ -277,9 +284,6 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
             const qRes = attemptResult.questionResults[question.id];
             const isSaved = savedClinicQuestionIds.has(question.id);
             const isDraftOpen = clinicDraftId === question.id;
-            const cachedExplanation =
-              aiExplanations[question.id] ??
-              getCachedAiExplanation(question, qRes.correctAnswerSummary);
 
             return (
               <div
@@ -325,7 +329,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                   )}
                 </div>
 
-                <p className="mt-3 break-words text-base font-medium text-[var(--color-ink)]">
+                <p className="mt-3 text-base font-medium text-[var(--color-ink)]">
                   {question.prompt}
                 </p>
 
@@ -341,7 +345,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                       return (
                         <div
                           key={`${question.id}-${opt.label}-${optIdx}`}
-                          className={`min-w-0 break-words rounded-xl border px-3.5 py-2.5 text-sm ${
+                          className={`rounded-xl border px-3.5 py-2.5 text-sm ${
                             isCorrectOpt
                               ? 'border-[var(--color-sage-med)] bg-[var(--color-sage-tint)] font-medium text-[var(--color-sage-med)]'
                               : isWrongSelected
@@ -376,10 +380,10 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                               : 'border-[var(--color-rose-med)]/40 bg-[var(--color-rose-tint)]/60'
                           }`}
                         >
-                          <span className="min-w-0 break-words text-[var(--color-ink)]">
+                          <span className="text-[var(--color-ink)]">
                             {sub.label}) {sub.text}
                           </span>
-                          <span className="shrink-0 text-xs font-semibold tabular-nums text-[var(--color-ink-muted)]">
+                          <span className="text-xs font-semibold tabular-nums text-[var(--color-ink-muted)]">
                             Bạn chọn: {userChoice === undefined ? '—' : userChoice ? 'Đúng' : 'Sai'} · Đáp án:{' '}
                             {sub.isTrue ? 'Đúng' : 'Sai'}
                           </span>
@@ -390,7 +394,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                 )}
 
                 {question.type === 'short_answer' && (
-                  <p className="mt-3 min-w-0 break-words text-sm text-[var(--color-ink)]">
+                  <p className="mt-3 text-sm text-[var(--color-ink)]">
                     Bạn trả lời: <span className="font-semibold">{qRes.userAnswerSummary}</span> · Đáp án chuẩn:{' '}
                     <span className="font-semibold text-[var(--color-sage-med)]">
                       {qRes.correctAnswerSummary}
@@ -398,10 +402,10 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                   </p>
                 )}
 
-                {cachedExplanation ? (
-                  <div className="mt-3 break-words rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)]">
+                {(question.explanation || aiExplanations[question.id]) ? (
+                  <div className="mt-3 rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)]">
                     <span className="font-semibold">Giải thích: </span>
-                    {cachedExplanation}
+                    {aiExplanations[question.id] ?? question.explanation}
                   </div>
                 ) : (
                   <div className="mt-3">
@@ -485,7 +489,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                       value={clinicNote}
                       onChange={(e) => setClinicNote(e.target.value)}
                       placeholder="Ghi chú nhanh mẹo tránh bẫy (không bắt buộc)..."
-                      className="w-full rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-xs text-[var(--color-ink)]"
+                      className="w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-ink)]"
                     />
                     <div className="flex items-center gap-2">
                       <button
@@ -565,23 +569,23 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
 
             <button
               type="button"
-              onClick={() => toggleFlag(currentQuestion.id)}
+              onClick={() => toggleFlag(currentQuestion)}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                flaggedIds.has(currentQuestion.id)
+                isQuestionFlagged(currentQuestion.id)
                   ? 'bg-[var(--color-amber-tint)] text-[var(--color-amber-med)]'
                   : 'bg-[var(--color-surface-soft)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
               }`}
             >
               <Flag className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
-                {flaggedIds.has(currentQuestion.id)
+                {isQuestionFlagged(currentQuestion.id)
                   ? 'Đã đánh dấu xem lại'
                   : 'Đánh dấu xem lại'}
               </span>
             </button>
           </div>
 
-          <p className="mt-5 break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
+          <p className="mt-5 text-lg font-medium leading-relaxed text-[var(--color-ink)]">
             {currentQuestion.prompt}
           </p>
 
@@ -599,7 +603,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     role="radio"
                     aria-checked={isSelected}
                     onClick={() => selectMcqOption(currentQuestion.id, opt.label)}
-                    className={`flex w-full min-w-0 items-start gap-3.5 rounded-xl border p-4 text-left text-sm transition-colors ${
+                    className={`flex w-full items-start gap-3.5 rounded-xl border p-4 text-left text-sm transition-colors ${
                       isSelected
                         ? 'border-[var(--color-rose-med)] bg-[var(--color-rose-tint)] font-semibold text-[var(--color-ink)]'
                         : 'border-[var(--color-border-warm)] bg-[var(--color-canvas)] text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)]'
@@ -609,12 +613,12 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                       className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-semibold ${
                         isSelected
                           ? 'bg-[var(--color-rose-med)] text-white'
-                          : 'bg-white text-[var(--color-ink-muted)] border border-[var(--color-border-warm)]'
+                          : 'bg-[var(--color-surface)] text-[var(--color-ink-muted)] border border-[var(--color-border-warm)]'
                       }`}
                     >
                       {opt.label}
                     </span>
-                    <span className="min-w-0 break-words pt-0.5 leading-relaxed">{opt.text}</span>
+                    <span className="pt-0.5 leading-relaxed">{opt.text}</span>
                   </button>
                 );
               })}
@@ -632,9 +636,9 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                 return (
                   <div
                     key={`${currentQuestion.id}-${sub.label}-${subIdx}`}
-                    className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-4 sm:flex-row sm:items-center"
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-4 sm:flex-row sm:items-center"
                   >
-                    <p className="min-w-0 break-words text-sm leading-relaxed text-[var(--color-ink)]">
+                    <p className="text-sm leading-relaxed text-[var(--color-ink)]">
                       <span className="font-semibold">{sub.label})</span> {sub.text}
                     </p>
                     <div className="flex items-center gap-2 shrink-0">
@@ -647,7 +651,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                         className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                           val === true
                             ? 'bg-[var(--color-sage-med)] text-white'
-                            : 'border border-[var(--color-border-warm)] bg-white text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                            : 'border border-[var(--color-border-warm)] bg-[var(--color-surface)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
                         }`}
                       >
                         Đúng
@@ -661,7 +665,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                         className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                           val === false
                             ? 'bg-[var(--color-rose-med)] text-white'
-                            : 'border border-[var(--color-border-warm)] bg-white text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                            : 'border border-[var(--color-border-warm)] bg-[var(--color-surface)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
                         }`}
                       >
                         Sai
@@ -717,7 +721,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     Math.min(activeQuiz.questions.length - 1, i + 1)
                   )
                 }
-                className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-ink)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 whitespace-nowrap"
+                className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-ink)] px-4 py-2 text-xs font-semibold text-[var(--color-canvas)] hover:opacity-90 whitespace-nowrap"
               >
                 <span>Câu tiếp theo</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -746,7 +750,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
           <div className="mt-4 grid grid-cols-5 gap-2">
             {activeQuiz.questions.map((q, idx) => {
               const answered = isQuestionAnswered(q, answers[q.id]);
-              const flagged = flaggedIds.has(q.id);
+              const flagged = isQuestionFlagged(q.id);
               const isCurrent = idx === currentIndex;
 
               return (

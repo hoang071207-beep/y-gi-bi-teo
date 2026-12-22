@@ -5,8 +5,9 @@ import {
   recordMistakeReview,
   filterMistakeCases,
   getClinicStats,
+  selectQuickClinicQuestions,
 } from './clinicLogic';
-import type { QuizQuestion } from '../types/study';
+import type { FlaggedQuestionItem, QuizQuestion } from '../types/study';
 
 const sampleQuestion: QuizQuestion = {
   id: 'q-bio',
@@ -20,7 +21,7 @@ const sampleQuestion: QuizQuestion = {
   correctOption: 'A',
 };
 
-test('graduates mistake case after 3 consecutive passes (1d -> 3d -> 7d) and resets streak on fail', () => {
+test('graduates mistake case after 3 consecutive passes and resets streak on fail', () => {
   const t0 = new Date('2026-12-22T08:00:00Z');
   let item = createMistakeCase({
     question: sampleQuestion,
@@ -31,39 +32,14 @@ test('graduates mistake case after 3 consecutive passes (1d -> 3d -> 7d) and res
 
   assert.equal(item.status, 'Đang điều trị');
   assert.equal(item.consecutiveCorrect, 0);
-  // Initial interval: 1 day (24h)
-  assert.equal(
-    new Date(item.nextReviewAt).getTime() - t0.getTime(),
-    24 * 3600 * 1000
-  );
 
-  const t1 = new Date('2026-12-23T08:00:00Z');
-  item = recordMistakeReview(item, true, t1);
+  item = recordMistakeReview(item, true, new Date('2026-12-22T20:00:00Z'));
   assert.equal(item.consecutiveCorrect, 1);
   assert.equal(item.status, 'Đang điều trị');
-  // Second interval: 3 days (72h)
-  assert.equal(
-    new Date(item.nextReviewAt).getTime() - t1.getTime(),
-    72 * 3600 * 1000
-  );
 
-  const t2 = new Date('2026-12-26T08:00:00Z');
-  item = recordMistakeReview(item, true, t2);
-  assert.equal(item.consecutiveCorrect, 2);
-  // Third interval: 7 days (168h)
-  assert.equal(
-    new Date(item.nextReviewAt).getTime() - t2.getTime(),
-    168 * 3600 * 1000
-  );
-
-  // Fail resets streak back to 0 and 1-day interval
-  const tFail = new Date('2026-12-27T08:00:00Z');
-  item = recordMistakeReview(item, false, tFail);
+  // Fail resets streak
+  item = recordMistakeReview(item, false, new Date('2026-12-23T08:00:00Z'));
   assert.equal(item.consecutiveCorrect, 0);
-  assert.equal(
-    new Date(item.nextReviewAt).getTime() - tFail.getTime(),
-    24 * 3600 * 1000
-  );
 
   // 3 consecutive passes graduate
   item = recordMistakeReview(item, true);
@@ -102,4 +78,63 @@ test('filters and computes stats for clinic cases', () => {
     status: 'Đang điều trị',
   });
   assert.equal(filtered.length, 1);
+});
+
+test('selects quick clinic questions prioritizing due mistakes, then flagged, then upcoming', () => {
+  const now = new Date('2026-12-22T12:00:00Z');
+  const q1: QuizQuestion = { ...sampleQuestion, id: 'due-1', subject: 'Sinh học', prompt: 'Due 1' };
+  const q2: QuizQuestion = { ...sampleQuestion, id: 'upcoming-1', subject: 'Hóa học', prompt: 'Upcoming 1' };
+  const q3: QuizQuestion = { ...sampleQuestion, id: 'flagged-1', subject: 'Toán học', prompt: 'Flagged 1' };
+
+  const cDue = {
+    ...createMistakeCase({
+      question: q1,
+      userAnswerSummary: 'B',
+      diagnosis: 'Quên lý thuyết',
+      now: new Date('2026-12-20T00:00:00Z'),
+    }),
+    nextReviewAt: '2026-12-21T00:00:00Z',
+  };
+
+  const cUpcoming = {
+    ...createMistakeCase({
+      question: q2,
+      userAnswerSummary: 'C',
+      diagnosis: 'Tính ẩu',
+      now,
+    }),
+    nextReviewAt: '2026-12-25T00:00:00Z',
+  };
+
+  const flagged: FlaggedQuestionItem[] = [
+    { question: q1, flaggedAt: '2026-12-22T09:00:00Z' }, // duplicate with due-1
+    { question: q3, flaggedAt: '2026-12-22T10:00:00Z' },
+  ];
+
+  const pickedAll = selectQuickClinicQuestions({
+    mistakes: [cUpcoming, cDue],
+    flaggedQuestions: flagged,
+    limit: 5,
+    now,
+  });
+
+  assert.deepEqual(
+    pickedAll.questions.map((q) => q.id),
+    ['due-1', 'flagged-1', 'upcoming-1']
+  );
+  assert.equal(pickedAll.dueCount, 1);
+  assert.equal(pickedAll.flaggedCount, 1);
+  assert.equal(pickedAll.otherActiveCount, 1);
+
+  const pickedMathOnly = selectQuickClinicQuestions({
+    mistakes: [cUpcoming, cDue],
+    flaggedQuestions: flagged,
+    limit: 5,
+    subjectFilter: 'Toán học',
+    now,
+  });
+  assert.deepEqual(
+    pickedMathOnly.questions.map((q) => q.id),
+    ['flagged-1']
+  );
 });

@@ -1,28 +1,37 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Flag,
   Heart,
   Play,
   RotateCcw,
   Search,
   Sparkles,
   Trash2,
+  Zap,
 } from 'lucide-react';
-import type { ClinicStatus, MistakeCase, Subject } from '../types/study';
-import { getCachedAiExplanation } from '../utils/aiExplainCache';
+import type {
+  ClinicStatus,
+  FlaggedQuestionItem,
+  MistakeCase,
+  Subject,
+} from '../types/study';
 import {
   filterMistakeCases,
-  formatNextReviewStatus,
   getClinicStats,
   GRADUATION_STREAK,
+  selectQuickClinicQuestions,
 } from '../utils/clinicLogic';
 
 interface MistakeClinicProps {
   mistakes: MistakeCase[];
+  flaggedQuestions: FlaggedQuestionItem[];
   onReviewCase: (caseId: string, passed: boolean) => void;
   onDeleteCase: (caseId: string) => void;
   onStartReexamQuiz: (casesToTest: MistakeCase[]) => void;
+  onStartQuickClinic: (limit: 5 | 10, subjectFilter: Subject | 'Tất cả') => void;
+  onClearFlaggedQuestion: (questionId: string) => void;
   onExplainCase: (caseId: string) => Promise<void>;
 }
 
@@ -44,9 +53,12 @@ const BEAR_IMG = '/src/assets/images/mascot_med_bear_1797948464664.jpg';
 
 export const MistakeClinic: React.FC<MistakeClinicProps> = ({
   mistakes,
+  flaggedQuestions,
   onReviewCase,
   onDeleteCase,
   onStartReexamQuiz,
+  onStartQuickClinic,
+  onClearFlaggedQuestion,
   onExplainCase,
 }) => {
   const [subjectFilter, setSubjectFilter] = useState<Subject | 'Tất cả'>('Tất cả');
@@ -66,21 +78,39 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
   });
 
   const activeCases = mistakes.filter((m) => m.status === 'Đang điều trị');
+  const quick5Preview = useMemo(
+    () =>
+      selectQuickClinicQuestions({
+        mistakes,
+        flaggedQuestions,
+        limit: 5,
+        subjectFilter,
+      }),
+    [mistakes, flaggedQuestions, subjectFilter]
+  );
+  const quick10Preview = useMemo(
+    () =>
+      selectQuickClinicQuestions({
+        mistakes,
+        flaggedQuestions,
+        limit: 10,
+        subjectFilter,
+      }),
+    [mistakes, flaggedQuestions, subjectFilter]
+  );
 
   return (
     <div className="space-y-8">
       {/* Header & Primary Action */}
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="font-display text-2xl font-semibold text-[var(--color-ink)] sm:text-3xl">
+        <div>
+          <h1 className="font-display text-3xl font-semibold text-[var(--color-ink)]">
             Bệnh án lỗi sai
           </h1>
           <p className="mt-1.5 text-sm text-[var(--color-ink-muted)] tabular-nums">
             Đang điều trị: {stats.activeCount} ca · Cần tái khám hôm nay:{' '}
-            {stats.dueCount} ca · Đã xuất viện: {stats.graduatedCount} ca
-          </p>
-          <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
-            Mọi câu làm sai được tự động ghi nhận và nhắc ôn ngắt quãng theo nhịp 1 ngày → 3 ngày → 7 ngày.
+            {stats.dueCount} ca · Phân vân: {flaggedQuestions.length} câu · Đã xuất viện:{' '}
+            {stats.graduatedCount} ca
           </p>
         </div>
 
@@ -91,15 +121,81 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
           className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-rose-med)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] disabled:opacity-45 whitespace-nowrap"
         >
           <Play className="h-4 w-4" aria-hidden="true" />
-          <span>Chữa bệnh ngay ({activeCases.length} ca)</span>
+          <span>Tái khám tất cả ({activeCases.length} ca)</span>
         </button>
       </div>
 
+      {/* Chế độ Khám nhanh 5–10 phút */}
+      <section
+        aria-label="Chế độ khám nhanh 5 đến 10 phút"
+        className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-4 sm:p-5"
+      >
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Zap className="h-4 w-4 text-[var(--color-rose-med)]" aria-hidden="true" />
+              <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">
+                Khám nhanh 5–10 phút
+              </h2>
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--color-ink-muted)]">
+              Rút gọn ưu tiên câu sai đến hạn ôn + câu từng đánh dấu phân vân
+              {subjectFilter !== 'Tất cả' ? ` (đang lọc môn ${subjectFilter})` : ''} để làm nhanh trên điện thoại lúc nghỉ giải lao.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:flex sm:shrink-0 sm:items-center">
+            <button
+              type="button"
+              disabled={quick5Preview.questions.length === 0}
+              onClick={() => onStartQuickClinic(5, subjectFilter)}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-rose-tint)] px-4 py-2.5 text-xs font-semibold text-[var(--color-rose-med)] transition-colors hover:bg-[var(--color-rose-med)] hover:text-white disabled:opacity-45 whitespace-nowrap"
+            >
+              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                Rút nhanh {Math.min(5, quick5Preview.questions.length) || 5} câu (~5 phút)
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={quick10Preview.questions.length === 0}
+              onClick={() => onStartQuickClinic(10, subjectFilter)}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-2.5 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-soft)] disabled:opacity-45 whitespace-nowrap"
+            >
+              <Clock className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
+              <span>
+                Rút nhanh {Math.min(10, quick10Preview.questions.length) || 10} câu (~10 phút)
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {flaggedQuestions.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-warm)] pt-3 text-xs text-[var(--color-ink-muted)]">
+            <span className="inline-flex items-center gap-1.5">
+              <Flag className="h-3.5 w-3.5 text-[var(--color-amber-med)]" aria-hidden="true" />
+              <span>
+                Đang có <strong className="text-[var(--color-ink)]">{flaggedQuestions.length}</strong> câu từng đánh dấu phân vân sẽ được ưu tiên đưa vào lượt khám nhanh.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                flaggedQuestions.forEach((f) => onClearFlaggedQuestion(f.question.id));
+              }}
+              className="text-xs font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-rose-med)] hover:underline whitespace-nowrap"
+            >
+              Xóa dấu phân vân
+            </button>
+          </div>
+        )}
+      </section>
+
       {/* Filter Bar */}
       <div className="flex flex-col gap-4 rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div
-            className="flex max-w-full items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1 overflow-x-auto"
+            className="flex items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1 overflow-x-auto"
             role="group"
             aria-label="Lọc theo môn học"
           >
@@ -110,7 +206,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                 onClick={() => setSubjectFilter(subj)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   subjectFilter === subj
-                    ? 'bg-white text-[var(--color-ink)] shadow-xs'
+                    ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
                     : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
                 }`}
               >
@@ -120,7 +216,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
           </div>
 
           <div
-            className="flex max-w-full items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1 overflow-x-auto"
+            className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-[var(--color-surface-soft)] p-1"
             role="group"
             aria-label="Lọc theo trạng thái điều trị"
           >
@@ -131,7 +227,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                 onClick={() => setStatusFilter(st)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   statusFilter === st
-                    ? 'bg-white text-[var(--color-ink)] shadow-xs'
+                    ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
                     : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
                 }`}
               >
@@ -158,7 +254,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
 
       {/* Mistake Charts List */}
       {filtered.length === 0 ? (
-        <div className="flex flex-col items-center rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-8 text-center sm:p-10">
+        <div className="flex flex-col items-center rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-10 text-center">
           <div className="h-24 w-24 overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)]">
             {!bearError ? (
               <img
@@ -178,7 +274,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
             Không có ca bệnh nào trong mục này
           </h2>
           <p className="mt-1 max-w-md text-sm text-[var(--color-ink-muted)]">
-            Mỗi khi làm bài kiểm tra, các câu sai sẽ tự động được đưa vào đây để hệ thống nhắc ôn ngắt quãng (1 → 3 → 7 ngày) cho tới khi vững hoàn toàn.
+            Khi làm bài kiểm tra, bạn có thể bấm “Lưu vào Bệnh án” ở các câu bị nhầm để hệ thống nhắc ôn lại đúng 3 lần cho tới khi chắc chắn.
           </p>
         </div>
       ) : (
@@ -198,36 +294,24 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                       .join(' · ')
                   : item.question.correctAnswerText;
 
-            const cachedOrSavedExplanation = getCachedAiExplanation(
-              item.question,
-              correctText
-            );
-            const scheduleStatus = formatNextReviewStatus(item);
-
             return (
               <article
                 key={item.id}
-                className="min-w-0 rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5 sm:p-6"
+                className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-xs font-medium text-[var(--color-ink-muted)] tabular-nums">
-                      {item.question.subject} · {item.diagnosis} ·{' '}
-                      <span
-                        className={
-                          isGraduated
-                            ? 'font-semibold text-[var(--color-sage-med)]'
-                            : 'font-semibold text-[var(--color-rose-med)]'
-                        }
-                      >
-                        {item.status} ({item.consecutiveCorrect}/{GRADUATION_STREAK})
-                      </span>
-                    </p>
-                    <p className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-ink-muted)] tabular-nums">
-                      <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{scheduleStatus} · Nhịp ôn 1 → 3 → 7 ngày</span>
-                    </p>
-                  </div>
+                  <p className="text-xs font-medium text-[var(--color-ink-muted)] tabular-nums">
+                    {item.question.subject} · {item.diagnosis} ·{' '}
+                    <span
+                      className={
+                        isGraduated
+                          ? 'font-semibold text-[var(--color-sage-med)]'
+                          : 'font-semibold text-[var(--color-rose-med)]'
+                      }
+                    >
+                      {item.status} ({item.consecutiveCorrect}/{GRADUATION_STREAK})
+                    </span>
+                  </p>
 
                   <button
                     type="button"
@@ -239,41 +323,41 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                   </button>
                 </div>
 
-                <h3 className="mt-2.5 break-words text-base font-semibold leading-relaxed text-[var(--color-ink)]">
+                <h3 className="mt-2.5 text-base font-semibold leading-relaxed text-[var(--color-ink)]">
                   {item.question.prompt}
                 </h3>
 
                 <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--color-border-warm)] pt-3 text-sm sm:grid-cols-2">
-                  <div className="min-w-0">
+                  <div>
                     <p className="text-xs font-medium text-[var(--color-ink-muted)]">
                       Lỗi từng mắc
                     </p>
-                    <p className="mt-0.5 break-words text-[var(--color-rose-med)]">
+                    <p className="mt-0.5 text-[var(--color-rose-med)]">
                       {item.userAnswerSummary}
                     </p>
                   </div>
-                  <div className="min-w-0">
+                  <div>
                     <p className="text-xs font-medium text-[var(--color-ink-muted)]">
                       Kiến thức chuẩn
                     </p>
-                    <p className="mt-0.5 break-words font-medium text-[var(--color-sage-med)]">
+                    <p className="mt-0.5 font-medium text-[var(--color-sage-med)]">
                       {correctText}
                     </p>
                   </div>
                 </div>
 
-                {(item.note || cachedOrSavedExplanation) && (
-                  <div className="mt-3 break-words rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--color-ink)]">
+                {(item.note || item.question.explanation) && (
+                  <div className="mt-3 rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--color-ink)]">
                     {item.note && (
                       <p>
                         <span className="font-semibold">Ghi chú của bạn: </span>
                         {item.note}
                       </p>
                     )}
-                    {cachedOrSavedExplanation && (
+                    {item.question.explanation && (
                       <p className={item.note ? 'mt-1' : ''}>
                         <span className="font-semibold">Giải thích: </span>
-                        {cachedOrSavedExplanation}
+                        {item.question.explanation}
                       </p>
                     )}
                   </div>
@@ -281,24 +365,14 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
 
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   {!isGraduated && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => onStartReexamQuiz([item])}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-rose-med)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)] transition-colors whitespace-nowrap"
-                      >
-                        <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Chữa bệnh ngay</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onReviewCase(item.id, true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-sage-tint)] px-3.5 py-2 text-xs font-semibold text-[var(--color-sage-med)] hover:bg-[var(--color-sage-med)] hover:text-white transition-colors whitespace-nowrap"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Đã nhớ chắc (+1 lần)</span>
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => onReviewCase(item.id, true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-sage-tint)] px-3.5 py-2 text-xs font-semibold text-[var(--color-sage-med)] hover:bg-[var(--color-sage-med)] hover:text-white transition-colors whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Đã nhớ chắc (+1 lần)</span>
+                    </button>
                   )}
 
                   <button
@@ -310,7 +384,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                     <span>{isGraduated ? 'Ôn lại ca này' : 'Vẫn nhầm (đặt lại 0/3)'}</span>
                   </button>
 
-                  {!cachedOrSavedExplanation && (
+                  {!item.question.explanation && (
                     <button
                       type="button"
                       disabled={explainingId === item.id}

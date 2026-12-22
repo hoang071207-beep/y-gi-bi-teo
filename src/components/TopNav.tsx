@@ -1,12 +1,6 @@
 import React from 'react';
-import {
-  BookOpen,
-  ClipboardCheck,
-  FilePlus2,
-  Home,
-  Plus,
-  Stethoscope,
-} from 'lucide-react';
+import { Moon, Plus, Settings2, Sun } from 'lucide-react';
+import type { ThemeMode } from '../types/study';
 
 export type ActiveTab = 'overview' | 'studio' | 'runner' | 'clinic' | 'flashcards';
 
@@ -14,107 +8,131 @@ interface TopNavProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   onPrimaryCreate: () => void;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
+  onOpenSettings: () => void;
 }
 
-const NAV_ITEMS: Array<{
-  id: ActiveTab;
-  label: string;
-  mobileLabel: string;
-  Icon: React.FC<{ className?: string }>;
-}> = [
-  { id: 'overview', label: 'Tổng quan', mobileLabel: 'Tổng quan', Icon: Home },
-  { id: 'studio', label: 'Tạo đề tự động', mobileLabel: 'Tạo đề', Icon: FilePlus2 },
-  { id: 'runner', label: 'Làm bài thi', mobileLabel: 'Làm bài', Icon: ClipboardCheck },
-  { id: 'clinic', label: 'Bệnh án lỗi sai', mobileLabel: 'Bệnh án', Icon: Stethoscope },
-  { id: 'flashcards', label: 'Thẻ ghi nhớ', mobileLabel: 'Thẻ nhớ', Icon: BookOpen },
+const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
+  { id: 'overview', label: 'Tổng quan' },
+  { id: 'studio', label: 'Tạo đề tự động' },
+  { id: 'runner', label: 'Làm bài thi' },
+  { id: 'clinic', label: 'Bệnh án lỗi sai' },
+  { id: 'flashcards', label: 'Thẻ ghi nhớ' },
 ];
 
 export const TopNav: React.FC<TopNavProps> = ({
   activeTab,
   onSelectTab,
   onPrimaryCreate,
+  theme,
+  onToggleTheme,
+  onOpenSettings,
 }) => {
   return (
-    <>
-      <header className="md:sticky md:top-0 z-30 border-b border-[var(--color-border-warm)] bg-[var(--color-canvas)]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-3 px-4 py-3.5 sm:px-6 md:gap-8">
+    <header className="md:sticky md:top-0 z-30 border-b border-[var(--color-border-warm)] bg-[var(--color-canvas)]/95 backdrop-blur-sm">
+      <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-3 px-4 py-3.5 sm:gap-6 sm:px-6">
+        <button
+          type="button"
+          onClick={() => onSelectTab('overview')}
+          className="font-display text-xl font-semibold tracking-tight text-[var(--color-ink)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-rose-med)]"
+        >
+          Trạm Ôn Y
+        </button>
+
+        <nav
+          aria-label="Điều hướng chính"
+          className="hidden md:flex items-center gap-6"
+        >
+          {NAV_ITEMS.map((item) => {
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectTab(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`relative py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-rose-med)] ${
+                  isActive
+                    ? 'text-[var(--color-rose-med)]'
+                    : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                }`}
+              >
+                {item.label}
+                {isActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 -bottom-[15px] h-0.5 bg-[var(--color-rose-med)]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
-            onClick={() => onSelectTab('overview')}
-            className="font-display text-xl font-semibold tracking-tight text-[var(--color-ink)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-rose-med)]"
+            onClick={onToggleTheme}
+            aria-label={
+              theme === 'dark'
+                ? 'Chuyển sang giao diện sáng ấm'
+                : 'Bật chế độ nền tối dịu mắt'
+            }
+            title={theme === 'dark' ? 'Nền sáng ấm' : 'Nền tối dịu mắt'}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
           >
-            Trạm Ôn Y
+            {theme === 'dark' ? (
+              <Sun className="h-4 w-4 text-[var(--color-amber-med)]" aria-hidden="true" />
+            ) : (
+              <Moon className="h-4 w-4" aria-hidden="true" />
+            )}
           </button>
-
-          <nav
-            aria-label="Điều hướng chính"
-            className="hidden md:flex items-center gap-6"
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Mở cài đặt cá nhân hóa"
+            title="Cài đặt & Cá nhân hóa"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
           >
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectTab(item.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`relative py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-rose-med)] ${
-                    isActive
-                      ? 'text-[var(--color-rose-med)]'
-                      : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
-                  }`}
-                >
-                  {item.label}
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-0 -bottom-[15px] h-0.5 bg-[var(--color-rose-med)]"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="shrink-0">
-            <button
-              type="button"
-              onClick={onPrimaryCreate}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-rose-med)] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap shrink-0 sm:gap-2 sm:px-4 sm:text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-rose-med)]"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>Tạo bài test mới</span>
-            </button>
-          </div>
+            <Settings2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onPrimaryCreate}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-rose-med)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-rose-med)] sm:gap-2 sm:px-4 sm:text-sm"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span className="sm:hidden">Tạo đề</span>
+            <span className="hidden sm:inline">Tạo bài test mới</span>
+          </button>
         </div>
-      </header>
+      </div>
 
-      {/* Fixed iPhone/mobile bottom navigation bar with safe-area inset */}
+      {/* Compact mobile navigation row */}
       <nav
         aria-label="Điều hướng di động"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-[var(--color-border-warm)] bg-[var(--color-canvas)]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="flex md:hidden items-center justify-between gap-1 border-t border-[var(--color-border-warm)] px-3 py-1.5 overflow-x-auto"
       >
         {NAV_ITEMS.map((item) => {
           const isActive = activeTab === item.id;
-          const Icon = item.Icon;
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`flex min-h-[54px] flex-col items-center justify-center gap-1 px-1 py-1.5 text-[11px] font-medium transition-colors ${
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                 isActive
-                  ? 'text-[var(--color-rose-med)]'
+                  ? 'bg-[var(--color-rose-tint)] text-[var(--color-rose-med)]'
                   : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
               }`}
             >
-              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-full">{item.mobileLabel}</span>
+              {item.label}
             </button>
           );
         })}
       </nav>
-    </>
+    </header>
   );
 };

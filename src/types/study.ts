@@ -116,6 +116,15 @@ export interface FlashcardItem {
   createdAt: string;
 }
 
+export interface QuestionAttemptStat {
+  questionId: string;
+  subject: Subject;
+  type: QuestionType;
+  earnedPoints: number;
+  maxPoints: number;
+  isFullyCorrect: boolean;
+}
+
 export interface ScoreHistoryEntry {
   id: string;
   quizId: string;
@@ -126,5 +135,20 @@ export interface ScoreHistoryEntry {
   totalCount: number;
   elapsedSeconds: number;
   submittedAt: string;
+  questionStats?: QuestionAttemptStat[];
 }
+
+export interface FlaggedQuestionItem {
+  question: QuizQuestion;
+  flaggedAt: string;
+  quizTitle?: string;
+}
+
+export interface BackupMeta {
+  lastBackupAt?: string;
+  dismissedAt?: string;
+  trackingStartedAt: string;
+}
+
+export type ThemeMode = 'light' | 'dark';
 

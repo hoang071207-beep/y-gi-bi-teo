@@ -5,6 +5,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { QuizDropStudio } from './components/QuizDropStudio';
 import { QuizRunner } from './components/QuizRunner';
+import { SettingsModal } from './components/SettingsModal';
 import { TopNav, type ActiveTab } from './components/TopNav';
 import {
   INITIAL_STUDY_PROFILE,
@@ -15,21 +16,31 @@ import {
   SEED_SCORE_HISTORY,
 } from './data/seedData';
 import type {
+  BackupMeta,
   EncouragementNote,
+  FlaggedQuestionItem,
   FlashcardItem,
   MistakeCase,
   MistakeDiagnosis,
+  QuestionAttemptStat,
   QuizAttemptResult,
   QuizPack,
   QuizQuestion,
   ScoreHistoryEntry,
   StudyProfile,
+  Subject,
+  ThemeMode,
 } from './types/study';
+import {
+  createMistakeCase,
+  recordMistakeReview,
+  selectQuickClinicQuestions,
+} from './utils/clinicLogic';
 import {
   getCachedAiExplanation,
   setCachedAiExplanation,
 } from './utils/aiExplainCache';
-import { createMistakeCase, recordMistakeReview } from './utils/clinicLogic';
+import { APP_VERSION } from './version';
 
 const STORAGE_KEYS = {
   profile: 'tramony_profile_v1',
@@ -38,7 +49,19 @@ const STORAGE_KEYS = {
   notes: 'tramony_notes_v1',
   flashcards: 'tramony_flashcards_v1',
   scoreHistory: 'tramony_score_history_v1',
+  flagged: 'tramony_flagged_v1',
+  theme: 'tramony_theme_v1',
+  backupMeta: 'tramony_backup_meta_v1',
 };
+
+function safeSetStorage(key: string, value: string): boolean {
+  try {
+    window.localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function loadFromStorage<T>(key: string, fallback: T): T {
   try {
@@ -50,11 +73,52 @@ function loadFromStorage<T>(key: string, fallback: T): T {
   }
 }
 
+function loadInitialBackupMeta(
+  quizzes: QuizPack[],
+  scoreHistory: ScoreHistoryEntry[],
+  mistakes: MistakeCase[]
+): BackupMeta {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.backupMeta);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<BackupMeta>;
+      if (parsed && typeof parsed.trackingStartedAt === 'string') {
+        return {
+          lastBackupAt: parsed.lastBackupAt,
+          dismissedAt: parsed.dismissedAt,
+          trackingStartedAt: parsed.trackingStartedAt,
+        };
+      }
+    }
+    const hadExistingProfile = Boolean(
+      window.localStorage.getItem(STORAGE_KEYS.profile)
+    );
+    if (hadExistingProfile) {
+      const timestamps = [
+        ...quizzes.map((q) => q.createdAt),
+        ...scoreHistory.map((s) => s.submittedAt),
+        ...mistakes.map((m) => m.createdAt),
+      ]
+        .map((iso) => new Date(iso).getTime())
+        .filter((ts) => !Number.isNaN(ts));
+      if (timestamps.length > 0) {
+        return {
+          trackingStartedAt: new Date(Math.min(...timestamps)).toISOString(),
+        };
+      }
+    }
+  } catch {
+    // Fallback to current timestamp
+  }
+  return { trackingStartedAt: new Date().toISOString() };
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
-  const [profile, setProfile] = useState<StudyProfile>(() =>
-    loadFromStorage(STORAGE_KEYS.profile, INITIAL_STUDY_PROFILE)
-  );
+  const [profile, setProfile] = useState<StudyProfile>(() => ({
+    ...INITIAL_STUDY_PROFILE,
+    ...loadFromStorage(STORAGE_KEYS.profile, INITIAL_STUDY_PROFILE),
+  }));
   const [quizzes, setQuizzes] = useState<QuizPack[]>(() =>
     loadFromStorage(STORAGE_KEYS.quizzes, SEED_QUIZZES)
   );
@@ -70,70 +134,80 @@ export default function App() {
   const [scoreHistory, setScoreHistory] = useState<ScoreHistoryEntry[]>(() =>
     loadFromStorage(STORAGE_KEYS.scoreHistory, SEED_SCORE_HISTORY)
   );
+  const [flaggedQuestions, setFlaggedQuestions] = useState<FlaggedQuestionItem[]>(
+    () => loadFromStorage(STORAGE_KEYS.flagged, [])
+  );
+  const [theme, setTheme] = useState<ThemeMode>(() =>
+    loadFromStorage(STORAGE_KEYS.theme, 'light')
+  );
+  const [backupMeta, setBackupMeta] = useState<BackupMeta>(() =>
+    loadInitialBackupMeta(
+      loadFromStorage(STORAGE_KEYS.quizzes, SEED_QUIZZES),
+      loadFromStorage(STORAGE_KEYS.scoreHistory, SEED_SCORE_HISTORY),
+      loadFromStorage(STORAGE_KEYS.mistakes, SEED_MISTAKES)
+    )
+  );
 
   const [activeQuiz, setActiveQuiz] = useState<QuizPack | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [requiresPasscode, setRequiresPasscode] = useState(false);
-  const [appPasscode, setAppPasscode] = useState('');
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(profile));
+    safeSetStorage(STORAGE_KEYS.profile, JSON.stringify(profile));
   }, [profile]);
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEYS.quizzes, JSON.stringify(quizzes));
+    safeSetStorage(STORAGE_KEYS.quizzes, JSON.stringify(quizzes));
   }, [quizzes]);
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEYS.mistakes, JSON.stringify(mistakes));
+    safeSetStorage(STORAGE_KEYS.mistakes, JSON.stringify(mistakes));
   }, [mistakes]);
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
+    safeSetStorage(STORAGE_KEYS.notes, JSON.stringify(notes));
   }, [notes]);
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEYS.flashcards, JSON.stringify(flashcards));
+    safeSetStorage(STORAGE_KEYS.flashcards, JSON.stringify(flashcards));
   }, [flashcards]);
 
   useEffect(() => {
-    window.localStorage.setItem(
-      STORAGE_KEYS.scoreHistory,
-      JSON.stringify(scoreHistory)
-    );
+    safeSetStorage(STORAGE_KEYS.scoreHistory, JSON.stringify(scoreHistory));
   }, [scoreHistory]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.flagged, JSON.stringify(flaggedQuestions));
+  }, [flaggedQuestions]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.theme, JSON.stringify(theme));
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.backupMeta, JSON.stringify(backupMeta));
+  }, [backupMeta]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [activeTab]);
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { requiresPasscode?: boolean } | null) => {
-        if (active && data?.requiresPasscode) {
-          setRequiresPasscode(true);
-        }
-      })
-      .catch(() => {
-        // Offline mode: ignore health probe failure
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => {
       setToastMsg((curr) => (curr === msg ? null : curr));
-    }, 4000);
+    }, 3500);
   }, []);
 
   const savedClinicQuestionIds = useMemo(
     () => new Set(mistakes.map((m) => m.question.id)),
     [mistakes]
+  );
+
+  const persistedFlaggedIds = useMemo(
+    () => new Set(flaggedQuestions.map((f) => f.question.id)),
+    [flaggedQuestions]
   );
 
   const handleSaveAndStartQuiz = (pack: QuizPack, startImmediately: boolean) => {
@@ -161,6 +235,18 @@ export default function App() {
 
   const handleFinishAttempt = useCallback(
     (quiz: QuizPack, result: QuizAttemptResult) => {
+      const questionStats: QuestionAttemptStat[] = quiz.questions.map((q) => {
+        const res = result.questionResults[q.id];
+        return {
+          questionId: q.id,
+          subject: q.subject,
+          type: q.type,
+          earnedPoints: res?.earnedPoints ?? 0,
+          maxPoints: res?.maxPoints ?? 1,
+          isFullyCorrect: res?.isFullyCorrect ?? false,
+        };
+      });
+
       const historyItem: ScoreHistoryEntry = {
         id: `hist-${Date.now()}`,
         quizId: quiz.id,
@@ -171,8 +257,9 @@ export default function App() {
         totalCount: result.totalCount,
         elapsedSeconds: result.elapsedSeconds,
         submittedAt: result.submittedAt,
+        questionStats,
       };
-      setScoreHistory((prev) => [historyItem, ...prev.slice(0, 29)]);
+      setScoreHistory((prev) => [historyItem, ...prev.slice(0, 49)]);
 
       if (quiz.sourceType === 'clinic') {
         setMistakes((prev) =>
@@ -180,6 +267,13 @@ export default function App() {
             const qResult = result.questionResults[m.question.id];
             if (!qResult) return m;
             return recordMistakeReview(m, qResult.isFullyCorrect);
+          })
+        );
+        setFlaggedQuestions((prev) =>
+          prev.filter((item) => {
+            const qResult = result.questionResults[item.question.id];
+            if (!qResult) return true;
+            return !qResult.isFullyCorrect;
           })
         );
       } else {
@@ -194,59 +288,9 @@ export default function App() {
               : q
           )
         );
-
-        // Automatically admit every wrong/incomplete question into MistakeClinic
-        const wrongQuestions = quiz.questions.filter((q) => {
-          const qRes = result.questionResults[q.id];
-          return qRes && !qRes.isFullyCorrect;
-        });
-
-        if (wrongQuestions.length > 0) {
-          setMistakes((prev) => {
-            let nextList = [...prev];
-            const now = new Date();
-            for (const q of wrongQuestions) {
-              const qRes = result.questionResults[q.id];
-              const normalizedPrompt = q.prompt.trim().toLowerCase();
-              const existingIdx = nextList.findIndex(
-                (m) =>
-                  m.question.id === q.id ||
-                  m.question.prompt.trim().toLowerCase() === normalizedPrompt
-              );
-              if (existingIdx >= 0) {
-                const updated = recordMistakeReview(nextList[existingIdx], false, now);
-                nextList[existingIdx] = {
-                  ...updated,
-                  userAnswerSummary: qRes.userAnswerSummary,
-                };
-              } else {
-                const defaultDiag: MistakeDiagnosis =
-                  q.type === 'short_answer'
-                    ? 'Tính ẩu'
-                    : q.type === 'true_false'
-                      ? 'Bị bẫy từ khóa'
-                      : 'Quên lý thuyết';
-                nextList = [
-                  createMistakeCase({
-                    question: q,
-                    userAnswerSummary: qRes.userAnswerSummary,
-                    diagnosis: defaultDiag,
-                    note: `Tự động ghi nhận từ đề "${quiz.title}".`,
-                    now,
-                  }),
-                  ...nextList,
-                ];
-              }
-            }
-            return nextList;
-          });
-          showToast(
-            `Đã tự động đưa ${wrongQuestions.length} câu làm sai vào Bệnh án lỗi sai (nhắc ôn 1 → 3 → 7 ngày).`
-          );
-        }
       }
     },
-    [showToast]
+    []
   );
 
   const handleSaveToClinic = (params: {
@@ -279,7 +323,7 @@ export default function App() {
     if (casesToTest.length === 0) return;
     const clinicPack: QuizPack = {
       id: `clinic-reexam-${Date.now()}`,
-      title: `Phiên chữa bệnh án (${casesToTest.length} câu)`,
+      title: `Phiên tái khám bệnh án (${casesToTest.length} câu)`,
       subject: 'Khác',
       durationMinutes: Math.max(3, casesToTest.length * 2),
       questions: casesToTest.map((c) => c.question),
@@ -290,62 +334,106 @@ export default function App() {
     setActiveTab('runner');
   };
 
+  const handleStartQuickClinic = (
+    limit: 5 | 10,
+    subjectFilter: Subject | 'Tất cả'
+  ) => {
+    const selection = selectQuickClinicQuestions({
+      mistakes,
+      flaggedQuestions,
+      limit,
+      subjectFilter,
+    });
+    if (selection.questions.length === 0) {
+      showToast('Hiện chưa có câu đến hạn ôn hoặc câu phân vân để rút nhanh.');
+      return;
+    }
+    const quickPack: QuizPack = {
+      id: `clinic-reexam-quick-${Date.now()}`,
+      title: `Khám nhanh ${selection.questions.length} câu (~${limit === 5 ? 5 : 10} phút)`,
+      subject: subjectFilter === 'Tất cả' ? 'Khác' : subjectFilter,
+      durationMinutes: limit === 5 ? 5 : 10,
+      questions: selection.questions,
+      createdAt: new Date().toISOString(),
+      sourceType: 'clinic',
+    };
+    setActiveQuiz(quickPack);
+    setActiveTab('runner');
+  };
+
+  const handleToggleFlagQuestion = (question: QuizQuestion, quizTitle: string) => {
+    setFlaggedQuestions((prev) => {
+      const exists = prev.some((f) => f.question.id === question.id);
+      if (exists) {
+        return prev.filter((f) => f.question.id !== question.id);
+      }
+      return [
+        {
+          question,
+          flaggedAt: new Date().toISOString(),
+          quizTitle,
+        },
+        ...prev,
+      ];
+    });
+  };
+
+  const handleClearFlaggedQuestion = (questionId: string) => {
+    setFlaggedQuestions((prev) =>
+      prev.filter((f) => f.question.id !== questionId)
+    );
+  };
+
   const handleExplainQuestion = useCallback(
     async (question: QuizQuestion, correctAnswerSummary: string): Promise<string> => {
-      // 1. Always check localStorage cache first before touching /api/explain-question
-      const cachedLocal = getCachedAiExplanation(question, correctAnswerSummary);
-      if (cachedLocal) {
-        return cachedLocal;
+      const cached = getCachedAiExplanation(question, correctAnswerSummary);
+      let explanation = cached;
+      if (!explanation) {
+        const response = await fetch('/api/explain-question', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: question.prompt,
+            correctAnswerSummary,
+            subject: question.subject,
+          }),
+        });
+        const data = (await response.json()) as { explanation?: string; error?: string };
+        if (!response.ok || !data.explanation) {
+          throw new Error(data.error || 'Không thể tạo giải thích từ AI.');
+        }
+        explanation = data.explanation;
+        setCachedAiExplanation(question, correctAnswerSummary, explanation);
       }
-
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (appPasscode.trim()) {
-        headers['x-app-passcode'] = appPasscode.trim();
-      }
-
-      const response = await fetch('/api/explain-question', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          prompt: question.prompt,
-          correctAnswerSummary,
-          subject: question.subject,
-        }),
-      });
-      const data = (await response.json()) as {
-        explanation?: string;
-        error?: string;
-        code?: string;
-      };
-      if (response.status === 401 || data.code === 'PASSCODE_REQUIRED') {
-        setRequiresPasscode(true);
-      }
-      if (!response.ok || !data.explanation) {
-        throw new Error(data.error || 'Không thể tạo giải thích từ AI.');
-      }
-
-      // 2. Persist to localStorage cache + saved quizzes & mistake cases
-      setCachedAiExplanation(question, correctAnswerSummary, data.explanation);
+      // Cache explanation on matching saved quizzes, activeQuiz, and mistake cases
+      setActiveQuiz((prev) =>
+        prev
+          ? {
+              ...prev,
+              questions: prev.questions.map((q) =>
+                q.id === question.id ? { ...q, explanation } : q
+              ),
+            }
+          : prev
+      );
       setQuizzes((prev) =>
         prev.map((pack) => ({
           ...pack,
           questions: pack.questions.map((q) =>
-            q.id === question.id ? { ...q, explanation: data.explanation } : q
+            q.id === question.id ? { ...q, explanation } : q
           ),
         }))
       );
       setMistakes((prev) =>
         prev.map((m) =>
           m.question.id === question.id
-            ? { ...m, question: { ...m.question, explanation: data.explanation } }
+            ? { ...m, question: { ...m.question, explanation } }
             : m
         )
       );
-      return data.explanation;
+      return explanation;
     },
-    [appPasscode]
+    []
   );
 
   const handleExplainClinicCase = useCallback(
@@ -361,12 +449,7 @@ export default function App() {
           : q.type === 'true_false'
             ? (q.subItems?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`).join(' · ') ?? '')
             : (q.correctAnswerText ?? '');
-      const explanation = await handleExplainQuestion(q, summary);
-      setMistakes((prev) =>
-        prev.map((m) =>
-          m.id === caseId ? { ...m, question: { ...m.question, explanation } } : m
-        )
-      );
+      await handleExplainQuestion(q, summary);
     },
     [mistakes, handleExplainQuestion]
   );
@@ -381,6 +464,25 @@ export default function App() {
     showToast('Đã thêm lời nhắn mới vào Hộp thuốc tinh thần.');
   };
 
+  const handleUpdateNote = (
+    id: string,
+    patch: Partial<Pick<EncouragementNote, 'text' | 'author' | 'category'>>
+  ) => {
+    setNotes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, ...patch } : n))
+    );
+    showToast('Đã cập nhật lời nhắn trong Đơn thuốc tinh thần.');
+  };
+
+  const handleDeleteNote = (id: string) => {
+    setNotes((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const handleResetDefaultNotes = () => {
+    setNotes(SEED_NOTES);
+    showToast('Đã khôi phục danh sách lời nhắn mẫu.');
+  };
+
   const handleAddFlashcard = (
     item: Omit<FlashcardItem, 'id' | 'createdAt' | 'mastered'>
   ) => {
@@ -392,6 +494,22 @@ export default function App() {
     };
     setFlashcards((prev) => [next, ...prev]);
     showToast('Đã thêm thẻ ghi nhớ mới.');
+  };
+
+  const handleAddBulkFlashcards = (
+    items: Array<Omit<FlashcardItem, 'id' | 'createdAt' | 'mastered'>>
+  ) => {
+    if (items.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const baseTs = Date.now();
+    const nextCards: FlashcardItem[] = items.map((item, idx) => ({
+      ...item,
+      id: `fc-bulk-${baseTs}-${idx}`,
+      mastered: false,
+      createdAt: nowIso,
+    }));
+    setFlashcards((prev) => [...nextCards, ...prev]);
+    showToast(`Đã thêm nhanh ${nextCards.length} thẻ ghi nhớ mới.`);
   };
 
   const handleImportFlashcardsFromQuiz = (quizId: string) => {
@@ -443,14 +561,17 @@ export default function App() {
   }, []);
 
   const handleExportBackup = () => {
+    const exportedAt = new Date().toISOString();
     const payload = {
-      exportedAt: new Date().toISOString(),
+      appVersion: APP_VERSION,
+      exportedAt,
       profile,
       quizzes,
       mistakes,
       notes,
       flashcards,
       scoreHistory,
+      flaggedQuestions,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8',
@@ -461,7 +582,12 @@ export default function App() {
     link.download = 'tram-on-y-du-lieu-on-thi.json';
     link.click();
     URL.revokeObjectURL(url);
-    showToast('Đã xuất tệp sao lưu dữ liệu ôn thi (.json).');
+    setBackupMeta((prev) => ({
+      trackingStartedAt: prev.trackingStartedAt || exportedAt,
+      lastBackupAt: exportedAt,
+      dismissedAt: undefined,
+    }));
+    showToast('Đã xuất tệp dữ liệu ôn thi (.json) và cập nhật mốc sao lưu.');
   };
 
   const handleImportBackup = async (file: File) => {
@@ -474,46 +600,46 @@ export default function App() {
         notes?: EncouragementNote[];
         flashcards?: FlashcardItem[];
         scoreHistory?: ScoreHistoryEntry[];
+        flaggedQuestions?: FlaggedQuestionItem[];
       };
-      if (parsed.profile) setProfile(parsed.profile);
+      if (parsed.profile) {
+        setProfile({ ...INITIAL_STUDY_PROFILE, ...parsed.profile });
+      }
       if (Array.isArray(parsed.quizzes)) setQuizzes(parsed.quizzes);
       if (Array.isArray(parsed.mistakes)) setMistakes(parsed.mistakes);
       if (Array.isArray(parsed.notes)) setNotes(parsed.notes);
       if (Array.isArray(parsed.flashcards)) setFlashcards(parsed.flashcards);
       if (Array.isArray(parsed.scoreHistory)) setScoreHistory(parsed.scoreHistory);
+      if (Array.isArray(parsed.flaggedQuestions)) {
+        setFlaggedQuestions(parsed.flaggedQuestions);
+      }
       showToast('Đã khôi phục toàn bộ dữ liệu ôn thi thành công.');
     } catch {
       showToast('Tệp JSON không hợp lệ hoặc bị lỗi định dạng.');
     }
   };
 
+  const handleDismissBackupReminder = () => {
+    setBackupMeta((prev) => ({
+      ...prev,
+      dismissedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
   return (
-    <div className="min-h-screen overflow-x-clip bg-[var(--color-canvas)] text-[var(--color-ink)]">
+    <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]">
       <TopNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onPrimaryCreate={() => setActiveTab('studio')}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onOpenSettings={() => setIsSettingsOpen(true)}
       />
-
-      {requiresPasscode && (
-        <div className="mx-auto mt-3 max-w-[1200px] px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-4 py-2.5 text-xs">
-            <span className="font-medium text-[var(--color-ink-muted)]">
-              Máy chủ đang bật khóa mã truy cập cho tính năng AI (Offline vẫn dùng tự do):
-            </span>
-            <label className="flex items-center gap-2">
-              <span className="font-semibold text-[var(--color-ink)]">Mã truy cập:</span>
-              <input
-                type="password"
-                value={appPasscode}
-                onChange={(e) => setAppPasscode(e.target.value)}
-                placeholder="Nhập APP_PASSCODE..."
-                className="w-40 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-2.5 py-1 text-xs text-[var(--color-ink)] focus:border-[var(--color-rose-med)] focus:outline-none"
-              />
-            </label>
-          </div>
-        </div>
-      )}
 
       {toastMsg && (
         <div
@@ -527,7 +653,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto max-w-[1200px] px-4 pt-6 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-6 sm:pt-8 md:pb-10">
+      <main className="mx-auto max-w-[1200px] px-4 pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:px-6">
         {activeTab === 'overview' && (
           <OverviewDashboard
             profile={profile}
@@ -545,15 +671,14 @@ export default function App() {
             onRecordShiftComplete={handleRecordShiftComplete}
             onExportBackup={handleExportBackup}
             onImportBackup={(file) => void handleImportBackup(file)}
+            backupMeta={backupMeta}
+            onDismissBackupReminder={handleDismissBackupReminder}
+            onOpenSettings={() => setIsSettingsOpen(true)}
           />
         )}
 
         {activeTab === 'studio' && (
-          <QuizDropStudio
-            onSaveAndStartQuiz={handleSaveAndStartQuiz}
-            appPasscode={appPasscode}
-            onPasscodeRequired={() => setRequiresPasscode(true)}
-          />
+          <QuizDropStudio onSaveAndStartQuiz={handleSaveAndStartQuiz} />
         )}
 
         {activeTab === 'runner' && (
@@ -567,15 +692,20 @@ export default function App() {
             onExplainQuestion={handleExplainQuestion}
             onOpenStudio={() => setActiveTab('studio')}
             onBackToOverview={() => setActiveTab('overview')}
+            persistedFlaggedIds={persistedFlaggedIds}
+            onToggleFlagQuestion={handleToggleFlagQuestion}
           />
         )}
 
         {activeTab === 'clinic' && (
           <MistakeClinic
             mistakes={mistakes}
+            flaggedQuestions={flaggedQuestions}
             onReviewCase={handleReviewClinicCase}
             onDeleteCase={handleDeleteClinicCase}
             onStartReexamQuiz={handleStartReexamQuiz}
+            onStartQuickClinic={handleStartQuickClinic}
+            onClearFlaggedQuestion={handleClearFlaggedQuestion}
             onExplainCase={handleExplainClinicCase}
           />
         )}
@@ -585,6 +715,7 @@ export default function App() {
             flashcards={flashcards}
             quizzes={quizzes}
             onAddFlashcard={handleAddFlashcard}
+            onAddBulkFlashcards={handleAddBulkFlashcards}
             onImportFromQuiz={handleImportFlashcardsFromQuiz}
             onToggleMastered={handleToggleFlashcardMastered}
             onDeleteFlashcard={handleDeleteFlashcard}
@@ -593,6 +724,22 @@ export default function App() {
       </main>
 
       <OfflineIndicator />
+
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        profile={profile}
+        onUpdateProfile={setProfile}
+        notes={notes}
+        onAddNote={handleAddNote}
+        onUpdateNote={handleUpdateNote}
+        onDeleteNote={handleDeleteNote}
+        onResetDefaultNotes={handleResetDefaultNotes}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        backupMeta={backupMeta}
+        onExportBackup={handleExportBackup}
+      />
     </div>
   );
 }

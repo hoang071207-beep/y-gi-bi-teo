@@ -1,6 +1,1 @@
-{
-  "name": "Trạm Ôn Y — Ôn Thi Khối B & Tạo Đề Tự Động",
-  "description": "Không gian ôn thi đại học khối B ấm áp dành cho sĩ tử ngành Y: thả file câu hỏi và đáp án để tạo bài test tự động, bệnh án lỗi sai và đồng hồ ca trực.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
+{"name":"Trạm Ôn Y — Ôn Thi Khối B \u0026 Tạo Đề Tự Động","description":"Không gian ôn thi đại học khối B ấm áp dành cho sĩ tử ngành Y: thả file câu hỏi và đáp án để tạo bài test tự động, bệnh án lỗi sai và đồng hồ ca trực.","requestFramePermissions":[],"majorCapabilities":["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]}

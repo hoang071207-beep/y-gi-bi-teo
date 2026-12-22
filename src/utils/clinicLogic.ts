@@ -1,11 +1,12 @@
 import type {
+  FlaggedQuestionItem,
   MistakeCase,
   MistakeDiagnosis,
   QuizQuestion,
   Subject,
 } from '../types/study';
 
-const REVIEW_INTERVAL_HOURS = [24, 72, 168]; // 1 ngày -> 3 ngày -> 7 ngày
+const REVIEW_INTERVAL_HOURS = [12, 24, 72];
 export const GRADUATION_STREAK = 3;
 
 export function createMistakeCase(params: {
@@ -55,17 +56,6 @@ export function isCaseDue(mistake: MistakeCase, now: Date = new Date()): boolean
   return new Date(mistake.nextReviewAt).getTime() <= now.getTime();
 }
 
-export function formatNextReviewStatus(
-  mistake: MistakeCase,
-  now: Date = new Date()
-): string {
-  if (mistake.status === 'Đã xuất viện') return 'Đã thuộc vững (xuất viện)';
-  const diffMs = new Date(mistake.nextReviewAt).getTime() - now.getTime();
-  if (diffMs <= 0) return 'Đến hạn ôn hôm nay';
-  const days = Math.ceil(diffMs / (24 * 3600 * 1000));
-  return `Nhắc lại sau ${days} ngày`;
-}
-
 export function filterMistakeCases(
   cases: MistakeCase[],
   filters: {
@@ -99,5 +89,101 @@ export function getClinicStats(cases: MistakeCase[], now: Date = new Date()) {
     activeCount: active.length,
     graduatedCount: graduated.length,
     dueCount: due.length,
+  };
+}
+
+export interface QuickClinicSelection {
+  questions: QuizQuestion[];
+  dueCount: number;
+  flaggedCount: number;
+  otherActiveCount: number;
+}
+
+/**
+ * Selects up to 5 or 10 questions for a quick mobile clinic session,
+ * prioritizing due mistake cases first, then flagged uncertain questions,
+ * then other active mistake cases not yet due.
+ */
+export function selectQuickClinicQuestions(params: {
+  mistakes: MistakeCase[];
+  flaggedQuestions: FlaggedQuestionItem[];
+  limit: 5 | 10;
+  subjectFilter?: Subject | 'Tất cả';
+  now?: Date;
+}): QuickClinicSelection {
+  const {
+    mistakes,
+    flaggedQuestions,
+    limit,
+    subjectFilter = 'Tất cả',
+    now = new Date(),
+  } = params;
+
+  const matchesSubject = (q: QuizQuestion) =>
+    subjectFilter === 'Tất cả' || q.subject === subjectFilter;
+
+  const flaggedIdSet = new Set(flaggedQuestions.map((f) => f.question.id));
+  const selectedIds = new Set<string>();
+  const questions: QuizQuestion[] = [];
+  let dueCount = 0;
+  let flaggedCount = 0;
+  let otherActiveCount = 0;
+
+  const activeCases = mistakes.filter(
+    (m) => m.status === 'Đang điều trị' && matchesSubject(m.question)
+  );
+
+  const dueCases = activeCases
+    .filter((m) => isCaseDue(m, now))
+    .sort((a, b) => {
+      const aFlag = flaggedIdSet.has(a.question.id) ? 0 : 1;
+      const bFlag = flaggedIdSet.has(b.question.id) ? 0 : 1;
+      if (aFlag !== bFlag) return aFlag - bFlag;
+      return new Date(a.nextReviewAt).getTime() - new Date(b.nextReviewAt).getTime();
+    });
+
+  for (const item of dueCases) {
+    if (questions.length >= limit) break;
+    if (selectedIds.has(item.question.id)) continue;
+    selectedIds.add(item.question.id);
+    questions.push(item.question);
+    dueCount += 1;
+  }
+
+  const sortedFlagged = [...flaggedQuestions]
+    .filter((f) => matchesSubject(f.question))
+    .sort(
+      (a, b) =>
+        new Date(b.flaggedAt).getTime() - new Date(a.flaggedAt).getTime()
+    );
+
+  for (const item of sortedFlagged) {
+    if (questions.length >= limit) break;
+    if (selectedIds.has(item.question.id)) continue;
+    selectedIds.add(item.question.id);
+    questions.push(item.question);
+    flaggedCount += 1;
+  }
+
+  const upcomingCases = activeCases
+    .filter((m) => !isCaseDue(m, now))
+    .sort(
+      (a, b) =>
+        new Date(a.nextReviewAt).getTime() - new Date(b.nextReviewAt).getTime()
+    );
+
+  for (const item of upcomingCases) {
+    if (questions.length >= limit) break;
+    if (selectedIds.has(item.question.id)) continue;
+    selectedIds.add(item.question.id);
+    questions.push(item.question);
+    otherActiveCount += 1;
+  }
+
+  return {
+    questions,
+    dueCount,
+    flaggedCount,
+    otherActiveCount,
   };
 }

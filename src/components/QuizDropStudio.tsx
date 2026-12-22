@@ -27,14 +27,10 @@ import { shuffleQuizQuestions } from '../utils/quizScoring';
 
 interface QuizDropStudioProps {
   onSaveAndStartQuiz: (pack: QuizPack, startImmediately: boolean) => void;
-  appPasscode?: string;
-  onPasscodeRequired?: () => void;
 }
 
 export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
   onSaveAndStartQuiz,
-  appPasscode = '',
-  onPasscodeRequired,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [rawText, setRawText] = useState('');
@@ -80,15 +76,9 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
     setStatusMessage(null);
     setIsParsingAi(true);
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (appPasscode.trim()) {
-        headers['x-app-passcode'] = appPasscode.trim();
-      }
       const response = await fetch('/api/parse-quiz', {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: params?.textOverride ?? rawText,
           fileBase64: params?.fileBase64 ?? uploadedFileInfo?.base64,
@@ -99,14 +89,10 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
       });
       const data = (await response.json()) as {
         error?: string;
-        code?: string;
         title?: string;
         subject?: Subject;
         questions?: QuizQuestion[];
       };
-      if (response.status === 401 || data.code === 'PASSCODE_REQUIRED') {
-        onPasscodeRequired?.();
-      }
       if (!response.ok) {
         setErrorMsg(data.error || 'Không thể phân tích tài liệu bằng AI.');
         return;
@@ -427,7 +413,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                 className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-2.5 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-soft)] disabled:opacity-50 whitespace-nowrap"
               >
                 <Sparkles className="h-4 w-4 text-[var(--color-rose-med)]" aria-hidden="true" />
-                <span>{isParsingAi ? 'Đang trích xuất...' : 'Phân tích bằng AI'}</span>
+                <span>{isParsingAi ? 'Đang trích xuất...' : 'Phân tích thông minh bằng AI'}</span>
               </button>
             </div>
 
@@ -564,7 +550,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                         </button>
                       </div>
 
-                      <p className="mt-1.5 break-words text-sm font-medium text-[var(--color-ink)]">
+                      <p className="mt-1.5 text-sm font-medium text-[var(--color-ink)]">
                         {q.prompt}
                       </p>
 
@@ -577,13 +563,13 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                                 key={`${q.id}-${opt.label}-${optIdx}`}
                                 type="button"
                                 onClick={() => handleUpdateMcqCorrect(q.id, opt.label)}
-                                className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-xs transition-colors ${
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-xs transition-colors ${
                                   isCorrect
                                     ? 'bg-[var(--color-sage-tint)] font-semibold text-[var(--color-sage-med)]'
-                                    : 'bg-white text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                                    : 'bg-[var(--color-canvas)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
                                 }`}
                               >
-                                <span className="min-w-0 break-words">
+                                <span>
                                   {opt.label}. {opt.text}
                                 </span>
                                 {isCorrect && <span className="shrink-0">Đáp án đúng</span>}
@@ -598,7 +584,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                           {q.subItems.map((sub, subIdx) => (
                             <div
                               key={`${q.id}-${sub.label}-${subIdx}`}
-                              className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-1.5 text-xs"
+                              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--color-canvas)] px-3 py-1.5 text-xs"
                             >
                               <span className="text-[var(--color-ink)]">
                                 {sub.label}) {sub.text}
