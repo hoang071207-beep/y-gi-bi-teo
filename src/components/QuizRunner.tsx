@@ -1,0 +1,787 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Flag,
+  Heart,
+  RotateCcw,
+  Sparkles,
+  Stethoscope,
+  XCircle,
+} from 'lucide-react';
+import type {
+  MistakeDiagnosis,
+  OptionLabel,
+  QuizAttemptResult,
+  QuizPack,
+  QuizQuestion,
+  SubItemLabel,
+  UserAnswer,
+} from '../types/study';
+import { getCachedAiExplanation } from '../utils/aiExplainCache';
+import { gradeQuizAttempt, isQuestionAnswered } from '../utils/quizScoring';
+
+interface QuizRunnerProps {
+  activeQuiz: QuizPack | null;
+  allQuizzes: QuizPack[];
+  onSelectQuiz: (quizId: string) => void;
+  onFinishAttempt: (quiz: QuizPack, result: QuizAttemptResult) => void;
+  onSaveToClinic: (params: {
+    question: QuizQuestion;
+    userAnswerSummary: string;
+    diagnosis: MistakeDiagnosis;
+    note: string;
+  }) => void;
+  savedClinicQuestionIds: Set<string>;
+  onExplainQuestion: (
+    question: QuizQuestion,
+    correctAnswerSummary: string
+  ) => Promise<string>;
+  onOpenStudio: () => void;
+  onBackToOverview: () => void;
+}
+
+const DIAGNOSES: MistakeDiagnosis[] = [
+  'Quên lý thuyết',
+  'Bị bẫy từ khóa',
+  'Tính ẩu',
+  'Thiếu giờ',
+];
+
+export const QuizRunner: React.FC<QuizRunnerProps> = ({
+  activeQuiz,
+  allQuizzes,
+  onSelectQuiz,
+  onFinishAttempt,
+  onSaveToClinic,
+  savedClinicQuestionIds,
+  onExplainQuestion,
+  onOpenStudio,
+  onBackToOverview,
+}) => {
+  const [answers, setAnswers] = useState<Record<string, UserAnswer>>({});
+  const [flaggedIds, setFlaggedIds] = useState<Set<string>>(new Set());
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [attemptResult, setAttemptResult] = useState<QuizAttemptResult | null>(null);
+
+  // Per-question clinic save popover state
+  const [clinicDraftId, setClinicDraftId] = useState<string | null>(null);
+  const [clinicDiagnosis, setClinicDiagnosis] =
+    useState<MistakeDiagnosis>('Bị bẫy từ khóa');
+  const [clinicNote, setClinicNote] = useState('');
+  const [aiExplanations, setAiExplanations] = useState<Record<string, string>>({});
+  const [explainingId, setExplainingId] = useState<string | null>(null);
+  const [explainErrors, setExplainErrors] = useState<Record<string, string>>({});
+
+  // Reset runner whenever activeQuiz changes
+  useEffect(() => {
+    if (!activeQuiz) return;
+    setAnswers({});
+    setFlaggedIds(new Set());
+    setCurrentIndex(0);
+    setSecondsLeft(activeQuiz.durationMinutes * 60);
+    setElapsedSeconds(0);
+    setAttemptResult(null);
+    setClinicDraftId(null);
+    setClinicNote('');
+  }, [activeQuiz]);
+
+  // Countdown timer while test is in progress
+  useEffect(() => {
+    if (!activeQuiz || attemptResult) return;
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((e) => e + 1);
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          // Auto-submit when timer expires
+          const result = gradeQuizAttempt(activeQuiz, answers, elapsedSeconds + 1);
+          setAttemptResult(result);
+          onFinishAttempt(activeQuiz, result);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeQuiz, attemptResult, answers, elapsedSeconds, onFinishAttempt]);
+
+  if (!activeQuiz) {
+    return (
+      <div className="mx-auto max-w-3xl rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-8">
+        <h1 className="font-display text-2xl font-semibold text-[var(--color-ink)]">
+          Chọn một bài kiểm tra để bắt đầu
+        </h1>
+        <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
+          Bạn có thể làm lại các bộ đề đã lưu hoặc tạo đề mới từ file câu hỏi &amp; đáp án.
+        </p>
+
+        <div className="mt-6 divide-y divide-[var(--color-border-warm)]">
+          {allQuizzes.map((q) => (
+            <div
+              key={q.id}
+              className="flex flex-wrap items-center justify-between gap-4 py-4 first:pt-0 last:pb-0"
+            >
+              <div>
+                <h2 className="text-base font-semibold text-[var(--color-ink)]">
+                  {q.title}
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--color-ink-muted)] tabular-nums">
+                  {q.subject} · {q.questions.length} câu · {q.durationMinutes} phút
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectQuiz(q.id)}
+                className="rounded-lg bg-[var(--color-rose-med)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
+              >
+                Bắt đầu làm bài
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-6 border-t border-[var(--color-border-warm)] pt-5">
+          <button
+            type="button"
+            onClick={onOpenStudio}
+            className="text-sm font-semibold text-[var(--color-rose-med)] hover:underline"
+          >
+            + Tạo bài test mới từ file hoặc văn bản
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const handleSubmitTest = () => {
+    const result = gradeQuizAttempt(activeQuiz, answers, elapsedSeconds);
+    setAttemptResult(result);
+    onFinishAttempt(activeQuiz, result);
+  };
+
+  const handleRetake = () => {
+    setAnswers({});
+    setFlaggedIds(new Set());
+    setCurrentIndex(0);
+    setSecondsLeft(activeQuiz.durationMinutes * 60);
+    setElapsedSeconds(0);
+    setAttemptResult(null);
+  };
+
+  const selectMcqOption = (qId: string, option: OptionLabel) => {
+    setAnswers((prev) => ({
+      ...prev,
+      [qId]: { type: 'mcq', selectedOption: option },
+    }));
+  };
+
+  const selectTrueFalseSub = (qId: string, subLabel: SubItemLabel, value: boolean) => {
+    setAnswers((prev) => {
+      const existing = prev[qId];
+      const prevSelections =
+        existing?.type === 'true_false' ? existing.selections : {};
+      return {
+        ...prev,
+        [qId]: {
+          type: 'true_false',
+          selections: { ...prevSelections, [subLabel]: value },
+        },
+      };
+    });
+  };
+
+  const setShortAnswerText = (qId: string, text: string) => {
+    setAnswers((prev) => ({
+      ...prev,
+      [qId]: { type: 'short_answer', text },
+    }));
+  };
+
+  const toggleFlag = (qId: string) => {
+    setFlaggedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(qId)) next.delete(qId);
+      else next.add(qId);
+      return next;
+    });
+  };
+
+  // Results View
+  if (attemptResult) {
+    const minsSpent = Math.floor(attemptResult.elapsedSeconds / 60);
+    const secsSpent = attemptResult.elapsedSeconds % 60;
+
+    return (
+      <div className="space-y-8">
+        <section className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-8">
+          <div className="flex flex-wrap items-start justify-between gap-6">
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-[var(--color-rose-med)]">
+                Kết quả bài kiểm tra · {activeQuiz.subject}
+              </p>
+              <h1 className="font-display text-3xl font-semibold text-[var(--color-ink)]">
+                {attemptResult.quizTitle}
+              </h1>
+              <p className="text-sm text-[var(--color-ink-muted)] tabular-nums">
+                Hoàn thành trong {minsSpent} phút {secsSpent} giây · Đúng trọn vẹn{' '}
+                {attemptResult.correctCount}/{attemptResult.totalCount} câu (
+                {attemptResult.totalEarned}/{attemptResult.totalMax} điểm quy đổi)
+              </p>
+              {activeQuiz.sourceType === 'clinic' && (
+                <p className="text-sm font-medium text-[var(--color-sage-med)]">
+                  Phiên tái khám đã tự động cập nhật tiến độ cho các ca bệnh trong Bệnh án lỗi sai.
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-[var(--color-rose-tint)] px-6 py-4 text-center">
+              <p className="text-xs font-medium text-[var(--color-rose-med)]">
+                Điểm thang 10
+              </p>
+              <p className="mt-1 font-mono text-4xl font-semibold text-[var(--color-rose-med)] tabular-nums">
+                {attemptResult.scoreOutOfTen}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-[var(--color-border-warm)] pt-5">
+            <button
+              type="button"
+              onClick={handleRetake}
+              className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-rose-med)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Làm lại đề này</span>
+            </button>
+            <button
+              type="button"
+              onClick={onBackToOverview}
+              className="rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
+            >
+              Về Tổng quan
+            </button>
+          </div>
+        </section>
+
+        {/* Detailed Question Review */}
+        <section className="space-y-4">
+          <h2 className="font-display text-2xl font-semibold text-[var(--color-ink)]">
+            Chi tiết từng câu &amp; Lưu lỗi sai
+          </h2>
+
+          {activeQuiz.questions.map((question, idx) => {
+            const qRes = attemptResult.questionResults[question.id];
+            const isSaved = savedClinicQuestionIds.has(question.id);
+            const isDraftOpen = clinicDraftId === question.id;
+            const cachedExplanation =
+              aiExplanations[question.id] ??
+              getCachedAiExplanation(question, qRes.correctAnswerSummary);
+
+            return (
+              <div
+                key={question.id}
+                className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    {qRes.isFullyCorrect ? (
+                      <span className="inline-flex items-center gap-1.5 text-[var(--color-sage-med)]">
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        <span>
+                          Câu {idx + 1} · Chính xác ({qRes.earnedPoints}/{qRes.maxPoints}đ)
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-[var(--color-rose-med)]">
+                        <XCircle className="h-4 w-4" aria-hidden="true" />
+                        <span>
+                          Câu {idx + 1} · Cần xem lại ({qRes.earnedPoints}/{qRes.maxPoints}đ)
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {isSaved ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--color-sage-med)]">
+                      <Heart className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Đã lưu vào Bệnh án</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClinicDraftId(isDraftOpen ? null : question.id);
+                        setClinicNote('');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-1.5 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
+                    >
+                      <Stethoscope className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
+                      <span>Lưu vào Bệnh án</span>
+                    </button>
+                  )}
+                </div>
+
+                <p className="mt-3 break-words text-base font-medium text-[var(--color-ink)]">
+                  {question.prompt}
+                </p>
+
+                {question.type === 'mcq' && question.options && (
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {question.options.map((opt, optIdx) => {
+                      const userAns = answers[question.id];
+                      const selected =
+                        userAns?.type === 'mcq' ? userAns.selectedOption : undefined;
+                      const isCorrectOpt = question.correctOption === opt.label;
+                      const isWrongSelected = selected === opt.label && !isCorrectOpt;
+
+                      return (
+                        <div
+                          key={`${question.id}-${opt.label}-${optIdx}`}
+                          className={`min-w-0 break-words rounded-xl border px-3.5 py-2.5 text-sm ${
+                            isCorrectOpt
+                              ? 'border-[var(--color-sage-med)] bg-[var(--color-sage-tint)] font-medium text-[var(--color-sage-med)]'
+                              : isWrongSelected
+                                ? 'border-[var(--color-rose-med)] bg-[var(--color-rose-tint)] text-[var(--color-rose-med)]'
+                                : 'border-[var(--color-border-warm)] bg-[var(--color-canvas)] text-[var(--color-ink-muted)]'
+                          }`}
+                        >
+                          {opt.label}. {opt.text}
+                          {isCorrectOpt && ' (Đúng)'}
+                          {isWrongSelected && ' (Bạn chọn)'}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {question.type === 'true_false' && question.subItems && (
+                  <div className="mt-3 space-y-2">
+                    {question.subItems.map((sub, subIdx) => {
+                      const userAns = answers[question.id];
+                      const userChoice =
+                        userAns?.type === 'true_false'
+                          ? userAns.selections[sub.label]
+                          : undefined;
+                      const matched = userChoice === sub.isTrue;
+                      return (
+                        <div
+                          key={`${question.id}-${sub.label}-${subIdx}`}
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm ${
+                            matched
+                              ? 'border-[var(--color-sage-med)]/40 bg-[var(--color-sage-tint)]/60'
+                              : 'border-[var(--color-rose-med)]/40 bg-[var(--color-rose-tint)]/60'
+                          }`}
+                        >
+                          <span className="min-w-0 break-words text-[var(--color-ink)]">
+                            {sub.label}) {sub.text}
+                          </span>
+                          <span className="shrink-0 text-xs font-semibold tabular-nums text-[var(--color-ink-muted)]">
+                            Bạn chọn: {userChoice === undefined ? '—' : userChoice ? 'Đúng' : 'Sai'} · Đáp án:{' '}
+                            {sub.isTrue ? 'Đúng' : 'Sai'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {question.type === 'short_answer' && (
+                  <p className="mt-3 min-w-0 break-words text-sm text-[var(--color-ink)]">
+                    Bạn trả lời: <span className="font-semibold">{qRes.userAnswerSummary}</span> · Đáp án chuẩn:{' '}
+                    <span className="font-semibold text-[var(--color-sage-med)]">
+                      {qRes.correctAnswerSummary}
+                    </span>
+                  </p>
+                )}
+
+                {cachedExplanation ? (
+                  <div className="mt-3 break-words rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)]">
+                    <span className="font-semibold">Giải thích: </span>
+                    {cachedExplanation}
+                  </div>
+                ) : (
+                  <div className="mt-3">
+                    <button
+                      type="button"
+                      disabled={explainingId === question.id}
+                      onClick={async () => {
+                        setExplainingId(question.id);
+                        setExplainErrors((prev) => ({ ...prev, [question.id]: '' }));
+                        try {
+                          const text = await onExplainQuestion(
+                            question,
+                            qRes.correctAnswerSummary
+                          );
+                          setAiExplanations((prev) => ({ ...prev, [question.id]: text }));
+                        } catch (err) {
+                          setExplainErrors((prev) => ({
+                            ...prev,
+                            [question.id]:
+                              err instanceof Error
+                                ? err.message
+                                : 'Không thể lấy giải thích từ AI.',
+                          }));
+                        } finally {
+                          setExplainingId(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
+                      <span>
+                        {explainingId === question.id
+                          ? 'Đang hỏi gia sư AI...'
+                          : 'Giải thích câu này bằng AI'}
+                      </span>
+                    </button>
+                    {explainErrors[question.id] && (
+                      <p className="mt-1.5 text-xs text-[var(--color-rose-med)]">
+                        {explainErrors[question.id]}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {isDraftOpen && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      onSaveToClinic({
+                        question,
+                        userAnswerSummary: qRes.userAnswerSummary,
+                        diagnosis: clinicDiagnosis,
+                        note: clinicNote,
+                      });
+                      setClinicDraftId(null);
+                      setClinicNote('');
+                    }}
+                    className="mt-4 space-y-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-4"
+                  >
+                    <p className="text-xs font-semibold text-[var(--color-ink)]">
+                      Ghi bệnh án cho câu này
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {DIAGNOSES.map((diag) => (
+                        <button
+                          key={diag}
+                          type="button"
+                          onClick={() => setClinicDiagnosis(diag)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                            clinicDiagnosis === diag
+                              ? 'bg-[var(--color-rose-med)] text-white'
+                              : 'bg-[var(--color-surface)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                          }`}
+                        >
+                          {diag}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={clinicNote}
+                      onChange={(e) => setClinicNote(e.target.value)}
+                      placeholder="Ghi chú nhanh mẹo tránh bẫy (không bắt buộc)..."
+                      className="w-full rounded-lg border border-[var(--color-border-warm)] bg-white px-3 py-2 text-xs text-[var(--color-ink)]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[var(--color-rose-med)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)]"
+                      >
+                        Xác nhận nhập bệnh án
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setClinicDraftId(null)}
+                        className="px-3 py-1.5 text-xs font-medium text-[var(--color-ink-muted)]"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      </div>
+    );
+  }
+
+  // Active Test View
+  const currentQuestion = activeQuiz.questions[currentIndex];
+  const currentAnswer = answers[currentQuestion.id];
+  const answeredCount = activeQuiz.questions.filter((q) =>
+    isQuestionAnswered(q, answers[q.id])
+  ).length;
+  const formattedTime = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(
+    secondsLeft % 60
+  ).padStart(2, '0')}`;
+
+  return (
+    <div className="space-y-6">
+      {/* Test Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-6 py-4">
+        <div>
+          <h1 className="font-display text-xl font-semibold text-[var(--color-ink)]">
+            {activeQuiz.title}
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--color-ink-muted)] tabular-nums">
+            {activeQuiz.subject} · Đã làm {answeredCount}/{activeQuiz.questions.length} câu
+          </p>
+        </div>
+
+        <div className="flex items-center gap-4">
+          <div className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-surface-soft)] px-3.5 py-2 font-mono text-sm font-semibold text-[var(--color-ink)] tabular-nums">
+            <Clock className="h-4 w-4 text-[var(--color-rose-med)]" aria-hidden="true" />
+            <span>{formattedTime}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleSubmitTest}
+            className="rounded-lg bg-[var(--color-rose-med)] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
+          >
+            Nộp bài
+          </button>
+        </div>
+      </div>
+
+      {/* Main Stage + Question Palette */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-8 lg:col-span-8">
+          <div className="flex items-center justify-between gap-3 border-b border-[var(--color-border-warm)] pb-4">
+            <p className="text-xs font-semibold text-[var(--color-rose-med)] tabular-nums">
+              Câu {currentIndex + 1} / {activeQuiz.questions.length} ·{' '}
+              {currentQuestion.type === 'mcq'
+                ? 'Trắc nghiệm 4 lựa chọn'
+                : currentQuestion.type === 'true_false'
+                  ? 'Đúng / Sai (4 ý)'
+                  : 'Trả lời ngắn'}
+            </p>
+
+            <button
+              type="button"
+              onClick={() => toggleFlag(currentQuestion.id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                flaggedIds.has(currentQuestion.id)
+                  ? 'bg-[var(--color-amber-tint)] text-[var(--color-amber-med)]'
+                  : 'bg-[var(--color-surface-soft)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+              }`}
+            >
+              <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {flaggedIds.has(currentQuestion.id)
+                  ? 'Đã đánh dấu xem lại'
+                  : 'Đánh dấu xem lại'}
+              </span>
+            </button>
+          </div>
+
+          <p className="mt-5 break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
+            {currentQuestion.prompt}
+          </p>
+
+          {/* MCQ Options */}
+          {currentQuestion.type === 'mcq' && currentQuestion.options && (
+            <div className="mt-6 space-y-3" role="radiogroup" aria-label="Các phương án trả lời">
+              {currentQuestion.options.map((opt, optIdx) => {
+                const isSelected =
+                  currentAnswer?.type === 'mcq' &&
+                  currentAnswer.selectedOption === opt.label;
+                return (
+                  <button
+                    key={`${currentQuestion.id}-${opt.label}-${optIdx}`}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => selectMcqOption(currentQuestion.id, opt.label)}
+                    className={`flex w-full min-w-0 items-start gap-3.5 rounded-xl border p-4 text-left text-sm transition-colors ${
+                      isSelected
+                        ? 'border-[var(--color-rose-med)] bg-[var(--color-rose-tint)] font-semibold text-[var(--color-ink)]'
+                        : 'border-[var(--color-border-warm)] bg-[var(--color-canvas)] text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-semibold ${
+                        isSelected
+                          ? 'bg-[var(--color-rose-med)] text-white'
+                          : 'bg-white text-[var(--color-ink-muted)] border border-[var(--color-border-warm)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </span>
+                    <span className="min-w-0 break-words pt-0.5 leading-relaxed">{opt.text}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* True/False 4 Sub-items */}
+          {currentQuestion.type === 'true_false' && currentQuestion.subItems && (
+            <div className="mt-6 space-y-3">
+              {currentQuestion.subItems.map((sub, subIdx) => {
+                const val =
+                  currentAnswer?.type === 'true_false'
+                    ? currentAnswer.selections[sub.label]
+                    : undefined;
+                return (
+                  <div
+                    key={`${currentQuestion.id}-${sub.label}-${subIdx}`}
+                    className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-4 sm:flex-row sm:items-center"
+                  >
+                    <p className="min-w-0 break-words text-sm leading-relaxed text-[var(--color-ink)]">
+                      <span className="font-semibold">{sub.label})</span> {sub.text}
+                    </p>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          selectTrueFalseSub(currentQuestion.id, sub.label, true)
+                        }
+                        aria-pressed={val === true}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          val === true
+                            ? 'bg-[var(--color-sage-med)] text-white'
+                            : 'border border-[var(--color-border-warm)] bg-white text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                        }`}
+                      >
+                        Đúng
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          selectTrueFalseSub(currentQuestion.id, sub.label, false)
+                        }
+                        aria-pressed={val === false}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          val === false
+                            ? 'bg-[var(--color-rose-med)] text-white'
+                            : 'border border-[var(--color-border-warm)] bg-white text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                        }`}
+                      >
+                        Sai
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Short Answer Input */}
+          {currentQuestion.type === 'short_answer' && (
+            <div className="mt-6">
+              <label
+                htmlFor="short-answer-input"
+                className="block text-xs font-medium text-[var(--color-ink-muted)]"
+              >
+                Nhập đáp số của bạn (hỗ trợ cả dấu phẩy hoặc dấu chấm thập phân)
+              </label>
+              <input
+                id="short-answer-input"
+                type="text"
+                value={
+                  currentAnswer?.type === 'short_answer' ? currentAnswer.text : ''
+                }
+                onChange={(e) =>
+                  setShortAnswerText(currentQuestion.id, e.target.value)
+                }
+                placeholder="Ví dụ: 900 hoặc 8,2"
+                className="mt-2 w-full max-w-sm rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-3 font-mono text-base text-[var(--color-ink)] focus:border-[var(--color-rose-med)] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {/* Navigation Footer */}
+          <div className="mt-8 flex items-center justify-between border-t border-[var(--color-border-warm)] pt-5">
+            <button
+              type="button"
+              disabled={currentIndex === 0}
+              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+              className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] disabled:opacity-40 whitespace-nowrap"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Câu trước</span>
+            </button>
+
+            {currentIndex < activeQuiz.questions.length - 1 ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setCurrentIndex((i) =>
+                    Math.min(activeQuiz.questions.length - 1, i + 1)
+                  )
+                }
+                className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-ink)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 whitespace-nowrap"
+              >
+                <span>Câu tiếp theo</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSubmitTest}
+                className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-rose-med)] px-5 py-2 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
+              >
+                <span>Nộp bài &amp; Xem điểm</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Right: Question Palette */}
+        <aside className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5 lg:col-span-4">
+          <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">
+            Danh sách câu hỏi
+          </h2>
+          <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
+            Bấm số câu để chuyển nhanh
+          </p>
+
+          <div className="mt-4 grid grid-cols-5 gap-2">
+            {activeQuiz.questions.map((q, idx) => {
+              const answered = isQuestionAnswered(q, answers[q.id]);
+              const flagged = flaggedIds.has(q.id);
+              const isCurrent = idx === currentIndex;
+
+              return (
+                <button
+                  key={q.id}
+                  type="button"
+                  onClick={() => setCurrentIndex(idx)}
+                  aria-label={`Câu ${idx + 1}${answered ? ' - Đã làm' : ' - Chưa làm'}${flagged ? ' - Đã đánh dấu' : ''}`}
+                  className={`relative flex h-10 items-center justify-center rounded-lg font-mono text-xs font-semibold transition-colors tabular-nums ${
+                    isCurrent
+                      ? 'bg-[var(--color-rose-med)] text-white'
+                      : answered
+                        ? 'bg-[var(--color-sage-tint)] text-[var(--color-sage-med)] border border-[var(--color-sage-med)]/30'
+                        : 'bg-[var(--color-canvas)] text-[var(--color-ink-muted)] border border-[var(--color-border-warm)] hover:text-[var(--color-ink)]'
+                  }`}
+                >
+                  {idx + 1}
+                  {flagged && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--color-amber-med)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-5 space-y-1.5 border-t border-[var(--color-border-warm)] pt-4 text-xs text-[var(--color-ink-muted)]">
+            <p>· Đang chọn: Nền hồng đậm</p>
+            <p>· Đã trả lời: Nền xanh lá dịu</p>
+            <p>· Đánh dấu xem lại: Chấm vàng góc phải</p>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+};
