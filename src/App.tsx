@@ -1,0 +1,722 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { FlashcardStudio } from './components/FlashcardStudio';
+import { MistakeClinic } from './components/MistakeClinic';
+import { OverviewDashboard } from './components/OverviewDashboard';
+import { QuizDropStudio } from './components/QuizDropStudio';
+import { QuizRunner } from './components/QuizRunner';
+import { SettingsModal } from './components/SettingsModal';
+import { TopNav, type ActiveTab } from './components/TopNav';
+import {
+  INITIAL_STUDY_PROFILE,
+  SEED_FLASHCARDS,
+  SEED_MISTAKES,
+  SEED_NOTES,
+  SEED_QUIZZES,
+  SEED_SCORE_HISTORY,
+} from './data/seedData';
+import type {
+  BackupMeta,
+  EncouragementNote,
+  FlaggedQuestionItem,
+  FlashcardItem,
+  MistakeCase,
+  MistakeDiagnosis,
+  QuestionAttemptStat,
+  QuizAttemptResult,
+  QuizPack,
+  QuizQuestion,
+  ScoreHistoryEntry,
+  StudyProfile,
+  Subject,
+  ThemeMode,
+} from './types/study';
+import {
+  createMistakeCase,
+  recordMistakeReview,
+  selectQuickClinicQuestions,
+} from './utils/clinicLogic';
+import { APP_VERSION } from './version';
+
+const STORAGE_KEYS = {
+  profile: 'tramony_profile_v1',
+  quizzes: 'tramony_quizzes_v1',
+  mistakes: 'tramony_mistakes_v1',
+  notes: 'tramony_notes_v1',
+  flashcards: 'tramony_flashcards_v1',
+  scoreHistory: 'tramony_score_history_v1',
+  flagged: 'tramony_flagged_v1',
+  theme: 'tramony_theme_v1',
+  backupMeta: 'tramony_backup_meta_v1',
+};
+
+function safeSetStorage(key: string, value: string): boolean {
+  try {
+    window.localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loadFromStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function loadInitialBackupMeta(
+  quizzes: QuizPack[],
+  scoreHistory: ScoreHistoryEntry[],
+  mistakes: MistakeCase[]
+): BackupMeta {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.backupMeta);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<BackupMeta>;
+      if (parsed && typeof parsed.trackingStartedAt === 'string') {
+        return {
+          lastBackupAt: parsed.lastBackupAt,
+          dismissedAt: parsed.dismissedAt,
+          trackingStartedAt: parsed.trackingStartedAt,
+        };
+      }
+    }
+    const hadExistingProfile = Boolean(
+      window.localStorage.getItem(STORAGE_KEYS.profile)
+    );
+    if (hadExistingProfile) {
+      const timestamps = [
+        ...quizzes.map((q) => q.createdAt),
+        ...scoreHistory.map((s) => s.submittedAt),
+        ...mistakes.map((m) => m.createdAt),
+      ]
+        .map((iso) => new Date(iso).getTime())
+        .filter((ts) => !Number.isNaN(ts));
+      if (timestamps.length > 0) {
+        return {
+          trackingStartedAt: new Date(Math.min(...timestamps)).toISOString(),
+        };
+      }
+    }
+  } catch {
+    // Fallback to current timestamp
+  }
+  return { trackingStartedAt: new Date().toISOString() };
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [profile, setProfile] = useState<StudyProfile>(() => ({
+    ...INITIAL_STUDY_PROFILE,
+    ...loadFromStorage(STORAGE_KEYS.profile, INITIAL_STUDY_PROFILE),
+  }));
+  const [quizzes, setQuizzes] = useState<QuizPack[]>(() =>
+    loadFromStorage(STORAGE_KEYS.quizzes, SEED_QUIZZES)
+  );
+  const [mistakes, setMistakes] = useState<MistakeCase[]>(() =>
+    loadFromStorage(STORAGE_KEYS.mistakes, SEED_MISTAKES)
+  );
+  const [notes, setNotes] = useState<EncouragementNote[]>(() =>
+    loadFromStorage(STORAGE_KEYS.notes, SEED_NOTES)
+  );
+  const [flashcards, setFlashcards] = useState<FlashcardItem[]>(() =>
+    loadFromStorage(STORAGE_KEYS.flashcards, SEED_FLASHCARDS)
+  );
+  const [scoreHistory, setScoreHistory] = useState<ScoreHistoryEntry[]>(() =>
+    loadFromStorage(STORAGE_KEYS.scoreHistory, SEED_SCORE_HISTORY)
+  );
+  const [flaggedQuestions, setFlaggedQuestions] = useState<FlaggedQuestionItem[]>(
+    () => loadFromStorage(STORAGE_KEYS.flagged, [])
+  );
+  const [theme, setTheme] = useState<ThemeMode>(() =>
+    loadFromStorage(STORAGE_KEYS.theme, 'light')
+  );
+  const [backupMeta, setBackupMeta] = useState<BackupMeta>(() =>
+    loadInitialBackupMeta(
+      loadFromStorage(STORAGE_KEYS.quizzes, SEED_QUIZZES),
+      loadFromStorage(STORAGE_KEYS.scoreHistory, SEED_SCORE_HISTORY),
+      loadFromStorage(STORAGE_KEYS.mistakes, SEED_MISTAKES)
+    )
+  );
+
+  const [activeQuiz, setActiveQuiz] = useState<QuizPack | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.profile, JSON.stringify(profile));
+  }, [profile]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.quizzes, JSON.stringify(quizzes));
+  }, [quizzes]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.mistakes, JSON.stringify(mistakes));
+  }, [mistakes]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.notes, JSON.stringify(notes));
+  }, [notes]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.flashcards, JSON.stringify(flashcards));
+  }, [flashcards]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.scoreHistory, JSON.stringify(scoreHistory));
+  }, [scoreHistory]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.flagged, JSON.stringify(flaggedQuestions));
+  }, [flaggedQuestions]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.theme, JSON.stringify(theme));
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  useEffect(() => {
+    safeSetStorage(STORAGE_KEYS.backupMeta, JSON.stringify(backupMeta));
+  }, [backupMeta]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [activeTab]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((curr) => (curr === msg ? null : curr));
+    }, 3500);
+  }, []);
+
+  const savedClinicQuestionIds = useMemo(
+    () => new Set(mistakes.map((m) => m.question.id)),
+    [mistakes]
+  );
+
+  const persistedFlaggedIds = useMemo(
+    () => new Set(flaggedQuestions.map((f) => f.question.id)),
+    [flaggedQuestions]
+  );
+
+  const handleSaveAndStartQuiz = (pack: QuizPack, startImmediately: boolean) => {
+    setQuizzes((prev) => [pack, ...prev]);
+    if (startImmediately) {
+      setActiveQuiz(pack);
+      setActiveTab('runner');
+    } else {
+      setActiveTab('overview');
+      showToast(`Đã lưu bộ đề "${pack.title}" vào kho đề.`);
+    }
+  };
+
+  const handleStartQuizById = (quizId: string) => {
+    const found = quizzes.find((q) => q.id === quizId);
+    if (!found) return;
+    setActiveQuiz(found);
+    setActiveTab('runner');
+  };
+
+  const handleDeleteQuiz = (quizId: string) => {
+    setQuizzes((prev) => prev.filter((q) => q.id !== quizId));
+    if (activeQuiz?.id === quizId) setActiveQuiz(null);
+  };
+
+  const handleFinishAttempt = useCallback(
+    (quiz: QuizPack, result: QuizAttemptResult) => {
+      const questionStats: QuestionAttemptStat[] = quiz.questions.map((q) => {
+        const res = result.questionResults[q.id];
+        return {
+          questionId: q.id,
+          subject: q.subject,
+          type: q.type,
+          earnedPoints: res?.earnedPoints ?? 0,
+          maxPoints: res?.maxPoints ?? 1,
+          isFullyCorrect: res?.isFullyCorrect ?? false,
+        };
+      });
+
+      const historyItem: ScoreHistoryEntry = {
+        id: `hist-${Date.now()}`,
+        quizId: quiz.id,
+        quizTitle: quiz.title,
+        subject: quiz.subject,
+        scoreOutOfTen: result.scoreOutOfTen,
+        correctCount: result.correctCount,
+        totalCount: result.totalCount,
+        elapsedSeconds: result.elapsedSeconds,
+        submittedAt: result.submittedAt,
+        questionStats,
+      };
+      setScoreHistory((prev) => [historyItem, ...prev.slice(0, 49)]);
+
+      if (quiz.sourceType === 'clinic') {
+        setMistakes((prev) =>
+          prev.map((m) => {
+            const qResult = result.questionResults[m.question.id];
+            if (!qResult) return m;
+            return recordMistakeReview(m, qResult.isFullyCorrect);
+          })
+        );
+        setFlaggedQuestions((prev) =>
+          prev.filter((item) => {
+            const qResult = result.questionResults[item.question.id];
+            if (!qResult) return true;
+            return !qResult.isFullyCorrect;
+          })
+        );
+      } else {
+        setQuizzes((prev) =>
+          prev.map((q) =>
+            q.id === quiz.id
+              ? {
+                  ...q,
+                  lastScoreOutOfTen: result.scoreOutOfTen,
+                  attemptsCount: (q.attemptsCount ?? 0) + 1,
+                }
+              : q
+          )
+        );
+      }
+    },
+    []
+  );
+
+  const handleSaveToClinic = (params: {
+    question: QuizQuestion;
+    userAnswerSummary: string;
+    diagnosis: MistakeDiagnosis;
+    note: string;
+  }) => {
+    setMistakes((prev) => {
+      if (prev.some((m) => m.question.id === params.question.id)) {
+        return prev;
+      }
+      const nextCase = createMistakeCase(params);
+      return [nextCase, ...prev];
+    });
+    showToast('Đã lưu câu hỏi vào Bệnh án lỗi sai.');
+  };
+
+  const handleReviewClinicCase = (caseId: string, passed: boolean) => {
+    setMistakes((prev) =>
+      prev.map((m) => (m.id === caseId ? recordMistakeReview(m, passed) : m))
+    );
+  };
+
+  const handleDeleteClinicCase = (caseId: string) => {
+    setMistakes((prev) => prev.filter((m) => m.id !== caseId));
+  };
+
+  const handleStartReexamQuiz = (casesToTest: MistakeCase[]) => {
+    if (casesToTest.length === 0) return;
+    const clinicPack: QuizPack = {
+      id: `clinic-reexam-${Date.now()}`,
+      title: `Phiên tái khám bệnh án (${casesToTest.length} câu)`,
+      subject: 'Khác',
+      durationMinutes: Math.max(3, casesToTest.length * 2),
+      questions: casesToTest.map((c) => c.question),
+      createdAt: new Date().toISOString(),
+      sourceType: 'clinic',
+    };
+    setActiveQuiz(clinicPack);
+    setActiveTab('runner');
+  };
+
+  const handleStartQuickClinic = (
+    limit: 5 | 10,
+    subjectFilter: Subject | 'Tất cả'
+  ) => {
+    const selection = selectQuickClinicQuestions({
+      mistakes,
+      flaggedQuestions,
+      limit,
+      subjectFilter,
+    });
+    if (selection.questions.length === 0) {
+      showToast('Hiện chưa có câu đến hạn ôn hoặc câu phân vân để rút nhanh.');
+      return;
+    }
+    const quickPack: QuizPack = {
+      id: `clinic-reexam-quick-${Date.now()}`,
+      title: `Khám nhanh ${selection.questions.length} câu (~${limit === 5 ? 5 : 10} phút)`,
+      subject: subjectFilter === 'Tất cả' ? 'Khác' : subjectFilter,
+      durationMinutes: limit === 5 ? 5 : 10,
+      questions: selection.questions,
+      createdAt: new Date().toISOString(),
+      sourceType: 'clinic',
+    };
+    setActiveQuiz(quickPack);
+    setActiveTab('runner');
+  };
+
+  const handleToggleFlagQuestion = (question: QuizQuestion, quizTitle: string) => {
+    setFlaggedQuestions((prev) => {
+      const exists = prev.some((f) => f.question.id === question.id);
+      if (exists) {
+        return prev.filter((f) => f.question.id !== question.id);
+      }
+      return [
+        {
+          question,
+          flaggedAt: new Date().toISOString(),
+          quizTitle,
+        },
+        ...prev,
+      ];
+    });
+  };
+
+  const handleClearFlaggedQuestion = (questionId: string) => {
+    setFlaggedQuestions((prev) =>
+      prev.filter((f) => f.question.id !== questionId)
+    );
+  };
+
+  const handleExplainQuestion = useCallback(
+    async (question: QuizQuestion, correctAnswerSummary: string): Promise<string> => {
+      const response = await fetch('/api/explain-question', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: question.prompt,
+          correctAnswerSummary,
+          subject: question.subject,
+        }),
+      });
+      const data = (await response.json()) as { explanation?: string; error?: string };
+      if (!response.ok || !data.explanation) {
+        throw new Error(data.error || 'Không thể tạo giải thích từ AI.');
+      }
+      // Cache explanation on matching saved quizzes and mistake cases
+      setQuizzes((prev) =>
+        prev.map((pack) => ({
+          ...pack,
+          questions: pack.questions.map((q) =>
+            q.id === question.id ? { ...q, explanation: data.explanation } : q
+          ),
+        }))
+      );
+      setMistakes((prev) =>
+        prev.map((m) =>
+          m.question.id === question.id
+            ? { ...m, question: { ...m.question, explanation: data.explanation } }
+            : m
+        )
+      );
+      return data.explanation;
+    },
+    []
+  );
+
+  const handleExplainClinicCase = useCallback(
+    async (caseId: string) => {
+      const target = mistakes.find((m) => m.id === caseId);
+      if (!target) return;
+      const q = target.question;
+      const summary =
+        q.type === 'mcq'
+          ? `Đáp án ${q.correctOption}: ${
+              q.options?.find((o) => o.label === q.correctOption)?.text ?? ''
+            }`
+          : q.type === 'true_false'
+            ? (q.subItems?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`).join(' · ') ?? '')
+            : (q.correctAnswerText ?? '');
+      await handleExplainQuestion(q, summary);
+    },
+    [mistakes, handleExplainQuestion]
+  );
+
+  const handleAddNote = (note: Omit<EncouragementNote, 'id' | 'createdAt'>) => {
+    const newItem: EncouragementNote = {
+      ...note,
+      id: `note-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+    };
+    setNotes((prev) => [newItem, ...prev]);
+    showToast('Đã thêm lời nhắn mới vào Hộp thuốc tinh thần.');
+  };
+
+  const handleUpdateNote = (
+    id: string,
+    patch: Partial<Pick<EncouragementNote, 'text' | 'author' | 'category'>>
+  ) => {
+    setNotes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, ...patch } : n))
+    );
+    showToast('Đã cập nhật lời nhắn trong Đơn thuốc tinh thần.');
+  };
+
+  const handleDeleteNote = (id: string) => {
+    setNotes((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const handleResetDefaultNotes = () => {
+    setNotes(SEED_NOTES);
+    showToast('Đã khôi phục danh sách lời nhắn mẫu.');
+  };
+
+  const handleAddFlashcard = (
+    item: Omit<FlashcardItem, 'id' | 'createdAt' | 'mastered'>
+  ) => {
+    const next: FlashcardItem = {
+      ...item,
+      id: `fc-${Date.now()}`,
+      mastered: false,
+      createdAt: new Date().toISOString(),
+    };
+    setFlashcards((prev) => [next, ...prev]);
+    showToast('Đã thêm thẻ ghi nhớ mới.');
+  };
+
+  const handleAddBulkFlashcards = (
+    items: Array<Omit<FlashcardItem, 'id' | 'createdAt' | 'mastered'>>
+  ) => {
+    if (items.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const baseTs = Date.now();
+    const nextCards: FlashcardItem[] = items.map((item, idx) => ({
+      ...item,
+      id: `fc-bulk-${baseTs}-${idx}`,
+      mastered: false,
+      createdAt: nowIso,
+    }));
+    setFlashcards((prev) => [...nextCards, ...prev]);
+    showToast(`Đã thêm nhanh ${nextCards.length} thẻ ghi nhớ mới.`);
+  };
+
+  const handleImportFlashcardsFromQuiz = (quizId: string) => {
+    const pack = quizzes.find((q) => q.id === quizId);
+    if (!pack) return;
+    const newCards: FlashcardItem[] = pack.questions.map((q, idx) => {
+      let back = '';
+      if (q.type === 'mcq') {
+        const rightOpt = q.options?.find((o) => o.label === q.correctOption);
+        back = `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`;
+      } else if (q.type === 'true_false') {
+        back =
+          q.subItems
+            ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
+            .join(' · ') ?? '';
+      } else {
+        back = `Đáp số: ${q.correctAnswerText ?? ''}`;
+      }
+      if (q.explanation) back += ` — ${q.explanation}`;
+      return {
+        id: `fc-${Date.now()}-${idx}`,
+        subject: q.subject,
+        front: q.prompt,
+        back,
+        mastered: false,
+        createdAt: new Date().toISOString(),
+      };
+    });
+    setFlashcards((prev) => [...newCards, ...prev]);
+    showToast(`Đã tạo ${newCards.length} thẻ ghi nhớ từ "${pack.title}".`);
+  };
+
+  const handleToggleFlashcardMastered = (id: string) => {
+    setFlashcards((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, mastered: !c.mastered } : c))
+    );
+  };
+
+  const handleDeleteFlashcard = (id: string) => {
+    setFlashcards((prev) => prev.filter((c) => c.id !== id));
+  };
+
+  const handleRecordShiftComplete = useCallback((minutes: number) => {
+    setProfile((prev) => ({
+      ...prev,
+      completedShifts: prev.completedShifts + 1,
+      totalFocusMinutes: prev.totalFocusMinutes + minutes,
+    }));
+  }, []);
+
+  const handleExportBackup = () => {
+    const exportedAt = new Date().toISOString();
+    const payload = {
+      appVersion: APP_VERSION,
+      exportedAt,
+      profile,
+      quizzes,
+      mistakes,
+      notes,
+      flashcards,
+      scoreHistory,
+      flaggedQuestions,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'tram-on-y-du-lieu-on-thi.json';
+    link.click();
+    URL.revokeObjectURL(url);
+    setBackupMeta((prev) => ({
+      trackingStartedAt: prev.trackingStartedAt || exportedAt,
+      lastBackupAt: exportedAt,
+      dismissedAt: undefined,
+    }));
+    showToast('Đã xuất tệp dữ liệu ôn thi (.json) và cập nhật mốc sao lưu.');
+  };
+
+  const handleImportBackup = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        profile?: StudyProfile;
+        quizzes?: QuizPack[];
+        mistakes?: MistakeCase[];
+        notes?: EncouragementNote[];
+        flashcards?: FlashcardItem[];
+        scoreHistory?: ScoreHistoryEntry[];
+        flaggedQuestions?: FlaggedQuestionItem[];
+      };
+      if (parsed.profile) {
+        setProfile({ ...INITIAL_STUDY_PROFILE, ...parsed.profile });
+      }
+      if (Array.isArray(parsed.quizzes)) setQuizzes(parsed.quizzes);
+      if (Array.isArray(parsed.mistakes)) setMistakes(parsed.mistakes);
+      if (Array.isArray(parsed.notes)) setNotes(parsed.notes);
+      if (Array.isArray(parsed.flashcards)) setFlashcards(parsed.flashcards);
+      if (Array.isArray(parsed.scoreHistory)) setScoreHistory(parsed.scoreHistory);
+      if (Array.isArray(parsed.flaggedQuestions)) {
+        setFlaggedQuestions(parsed.flaggedQuestions);
+      }
+      showToast('Đã khôi phục toàn bộ dữ liệu ôn thi thành công.');
+    } catch {
+      showToast('Tệp JSON không hợp lệ hoặc bị lỗi định dạng.');
+    }
+  };
+
+  const handleDismissBackupReminder = () => {
+    setBackupMeta((prev) => ({
+      ...prev,
+      dismissedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]">
+      <TopNav
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onPrimaryCreate={() => setActiveTab('studio')}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onOpenSettings={() => setIsSettingsOpen(true)}
+      />
+
+      {toastMsg && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mx-auto mt-4 max-w-[1200px] px-4 sm:px-6"
+        >
+          <div className="rounded-xl border border-[var(--color-sage-med)]/30 bg-[var(--color-sage-tint)] px-4 py-2.5 text-sm font-medium text-[var(--color-sage-med)]">
+            {toastMsg}
+          </div>
+        </div>
+      )}
+
+      <main className="mx-auto max-w-[1200px] px-4 pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:px-6">
+        {activeTab === 'overview' && (
+          <OverviewDashboard
+            profile={profile}
+            onUpdateProfile={setProfile}
+            quizzes={quizzes}
+            mistakes={mistakes}
+            notes={notes}
+            scoreHistory={scoreHistory}
+            onAddNote={handleAddNote}
+            onStartQuiz={handleStartQuizById}
+            onDeleteQuiz={handleDeleteQuiz}
+            onOpenStudio={() => setActiveTab('studio')}
+            onOpenClinic={() => setActiveTab('clinic')}
+            onOpenFlashcards={() => setActiveTab('flashcards')}
+            onRecordShiftComplete={handleRecordShiftComplete}
+            onExportBackup={handleExportBackup}
+            onImportBackup={(file) => void handleImportBackup(file)}
+            backupMeta={backupMeta}
+            onDismissBackupReminder={handleDismissBackupReminder}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+          />
+        )}
+
+        {activeTab === 'studio' && (
+          <QuizDropStudio onSaveAndStartQuiz={handleSaveAndStartQuiz} />
+        )}
+
+        {activeTab === 'runner' && (
+          <QuizRunner
+            activeQuiz={activeQuiz}
+            allQuizzes={quizzes}
+            onSelectQuiz={handleStartQuizById}
+            onFinishAttempt={handleFinishAttempt}
+            onSaveToClinic={handleSaveToClinic}
+            savedClinicQuestionIds={savedClinicQuestionIds}
+            onExplainQuestion={handleExplainQuestion}
+            onOpenStudio={() => setActiveTab('studio')}
+            onBackToOverview={() => setActiveTab('overview')}
+            persistedFlaggedIds={persistedFlaggedIds}
+            onToggleFlagQuestion={handleToggleFlagQuestion}
+          />
+        )}
+
+        {activeTab === 'clinic' && (
+          <MistakeClinic
+            mistakes={mistakes}
+            flaggedQuestions={flaggedQuestions}
+            onReviewCase={handleReviewClinicCase}
+            onDeleteCase={handleDeleteClinicCase}
+            onStartReexamQuiz={handleStartReexamQuiz}
+            onStartQuickClinic={handleStartQuickClinic}
+            onClearFlaggedQuestion={handleClearFlaggedQuestion}
+            onExplainCase={handleExplainClinicCase}
+          />
+        )}
+
+        {activeTab === 'flashcards' && (
+          <FlashcardStudio
+            flashcards={flashcards}
+            quizzes={quizzes}
+            onAddFlashcard={handleAddFlashcard}
+            onAddBulkFlashcards={handleAddBulkFlashcards}
+            onImportFromQuiz={handleImportFlashcardsFromQuiz}
+            onToggleMastered={handleToggleFlashcardMastered}
+            onDeleteFlashcard={handleDeleteFlashcard}
+          />
+        )}
+      </main>
+
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        profile={profile}
+        onUpdateProfile={setProfile}
+        notes={notes}
+        onAddNote={handleAddNote}
+        onUpdateNote={handleUpdateNote}
+        onDeleteNote={handleDeleteNote}
+        onResetDefaultNotes={handleResetDefaultNotes}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        backupMeta={backupMeta}
+        onExportBackup={handleExportBackup}
+      />
+    </div>
+  );
+}

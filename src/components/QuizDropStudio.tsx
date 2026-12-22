@@ -1,0 +1,648 @@
+import React, { useRef, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  FileText,
+  Play,
+  Save,
+  Sparkles,
+  Trash2,
+  UploadCloud,
+} from 'lucide-react';
+import mammoth from 'mammoth';
+import {
+  SAMPLE_BOTTOM_KEY_TEXT,
+  SAMPLE_PASTE_TEXT,
+} from '../data/seedData';
+import type {
+  OptionLabel,
+  QuizPack,
+  QuizQuestion,
+  Subject,
+} from '../types/study';
+import { preprocessDocxHtml } from '../utils/docxHelper';
+import { parseQuizText } from '../utils/quizParser';
+import { shuffleQuizQuestions } from '../utils/quizScoring';
+
+interface QuizDropStudioProps {
+  onSaveAndStartQuiz: (pack: QuizPack, startImmediately: boolean) => void;
+}
+
+export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
+  onSaveAndStartQuiz,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [rawText, setRawText] = useState('');
+  const [quizTitle, setQuizTitle] = useState('Đề kiểm tra tự động');
+  const [subject, setSubject] = useState<Subject>('Sinh học');
+  const [durationMinutes, setDurationMinutes] = useState(15);
+  const [shuffleQuestions, setShuffleQuestions] = useState(false);
+  const [shuffleOptions, setShuffleOptions] = useState(false);
+
+  const [isDragging, setIsDragging] = useState(false);
+  const [uploadedFileInfo, setUploadedFileInfo] = useState<{
+    name: string;
+    mimeType: string;
+    base64?: string;
+    isBinary: boolean;
+  } | null>(null);
+
+  const [parsedQuestions, setParsedQuestions] = useState<QuizQuestion[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isParsingAi, setIsParsingAi] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const readFileToBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result ?? '');
+        const commaIndex = result.indexOf(',');
+        resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Không thể đọc tệp đã chọn.'));
+      reader.readAsDataURL(file);
+    });
+
+  const handleAiParse = async (params?: {
+    textOverride?: string;
+    fileBase64?: string;
+    mimeType?: string;
+    fileName?: string;
+  }) => {
+    setErrorMsg(null);
+    setStatusMessage(null);
+    setIsParsingAi(true);
+    try {
+      const response = await fetch('/api/parse-quiz', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: params?.textOverride ?? rawText,
+          fileBase64: params?.fileBase64 ?? uploadedFileInfo?.base64,
+          mimeType: params?.mimeType ?? uploadedFileInfo?.mimeType,
+          fileName: params?.fileName ?? uploadedFileInfo?.name,
+          titleHint: quizTitle,
+        }),
+      });
+      const data = (await response.json()) as {
+        error?: string;
+        title?: string;
+        subject?: Subject;
+        questions?: QuizQuestion[];
+      };
+      if (!response.ok) {
+        setErrorMsg(data.error || 'Không thể phân tích tài liệu bằng AI.');
+        return;
+      }
+      if (!data.questions || data.questions.length === 0) {
+        setErrorMsg('AI chưa tìm thấy câu hỏi nào trong tài liệu này.');
+        return;
+      }
+      setQuizTitle(data.title || quizTitle);
+      setSubject(data.subject || subject);
+      setParsedQuestions(data.questions);
+      setWarnings([]);
+      setDurationMinutes(Math.max(5, Math.min(90, data.questions.length * 2)));
+      setStatusMessage(
+        `Đã trích xuất thành công ${data.questions.length} câu hỏi từ tài liệu.`
+      );
+    } catch {
+      setErrorMsg('Lỗi kết nối tới máy chủ khi phân tích tài liệu.');
+    } finally {
+      setIsParsingAi(false);
+    }
+  };
+
+  const handleOfflineParse = (textToParse = rawText, titleOverride?: string) => {
+    setErrorMsg(null);
+    setStatusMessage(null);
+    const result = parseQuizText(textToParse, titleOverride ?? quizTitle);
+    setParsedQuestions(result.questions);
+    setWarnings(result.warnings);
+    if (result.questions.length > 0) {
+      setSubject(result.subject);
+      if (result.title) setQuizTitle(result.title);
+      setDurationMinutes(Math.max(5, Math.min(90, result.questions.length * 2)));
+      setStatusMessage(
+        `Đã tạo xem trước ${result.questions.length} câu hỏi (${result.formatDetected.toUpperCase()}).`
+      );
+    } else if (result.warnings.length > 0) {
+      setErrorMsg(result.warnings[0]);
+    }
+  };
+
+  const processFile = async (file: File) => {
+    setErrorMsg(null);
+    setStatusMessage(null);
+    const cleanTitle = file.name.replace(/\.[^.]+$/, '');
+    setQuizTitle(cleanTitle || 'Đề thi từ tệp');
+
+    const isTextLike =
+      file.type.startsWith('text/') ||
+      /\.(txt|md|csv|json)$/i.test(file.name);
+
+    if (isTextLike) {
+      const content = await file.text();
+      setUploadedFileInfo({
+        name: file.name,
+        mimeType: file.type || 'text/plain',
+        isBinary: false,
+      });
+      setRawText(content);
+      handleOfflineParse(content, cleanTitle);
+      return;
+    }
+
+    const isDocx =
+      file.type ===
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      /\.docx$/i.test(file.name);
+
+    if (isDocx) {
+      try {
+        const arrayBuffer = await file.arrayBuffer();
+        const { value: html } = await mammoth.convertToHtml({ arrayBuffer });
+        const extractedText = preprocessDocxHtml(html);
+        setUploadedFileInfo({
+          name: file.name,
+          mimeType:
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          isBinary: false,
+        });
+        setRawText(extractedText);
+        handleOfflineParse(extractedText, cleanTitle);
+      } catch {
+        setErrorMsg(
+          'Không thể đọc tệp Word (.docx) này. Hãy kiểm tra lại tệp không bị đặt mật khẩu hoặc thử lưu lại dạng .docx chuẩn.'
+        );
+      }
+      return;
+    }
+
+    const isSupportedBinary =
+      file.type === 'application/pdf' ||
+      file.type.startsWith('image/') ||
+      /\.(pdf|png|jpe?g|webp)$/i.test(file.name);
+
+    if (isSupportedBinary) {
+      const base64 = await readFileToBase64(file);
+      const mimeType =
+        file.type ||
+        (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png');
+      setUploadedFileInfo({
+        name: file.name,
+        mimeType,
+        base64,
+        isBinary: true,
+      });
+      await handleAiParse({
+        textOverride: rawText,
+        fileBase64: base64,
+        mimeType,
+        fileName: file.name,
+      });
+      return;
+    }
+
+    setErrorMsg(
+      'Định dạng tệp này chưa hỗ trợ đọc trực tiếp. Hãy dùng .docx, .txt, .md, .csv, .json, .pdf hoặc ảnh đề thi (.png/.jpg).'
+    );
+  };
+
+  const handleDownloadSampleFile = () => {
+    const blob = new Blob([SAMPLE_PASTE_TEXT], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'de-mau-sinh-hoc-khoi-b.txt';
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleUpdateMcqCorrect = (qId: string, label: OptionLabel) => {
+    setParsedQuestions((prev) =>
+      prev.map((q) => (q.id === qId ? { ...q, correctOption: label } : q))
+    );
+  };
+
+  const handleToggleTrueFalseItem = (qId: string, subLabel: string) => {
+    setParsedQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== qId || !q.subItems) return q;
+        return {
+          ...q,
+          subItems: q.subItems.map((s) =>
+            s.label === subLabel ? { ...s, isTrue: !s.isTrue } : s
+          ),
+        };
+      })
+    );
+  };
+
+  const handleDeleteParsedQuestion = (qId: string) => {
+    setParsedQuestions((prev) => prev.filter((q) => q.id !== qId));
+  };
+
+  const handleFinalize = (startImmediately: boolean) => {
+    if (parsedQuestions.length === 0) {
+      setErrorMsg('Chưa có câu hỏi nào để tạo bài test.');
+      return;
+    }
+    const finalQuestions = shuffleQuizQuestions(
+      parsedQuestions,
+      shuffleQuestions,
+      shuffleOptions
+    );
+    const pack: QuizPack = {
+      id: `quiz-${Date.now()}`,
+      title: quizTitle.trim() || 'Bài kiểm tra mới',
+      subject,
+      durationMinutes: Math.max(1, durationMinutes),
+      questions: finalQuestions,
+      createdAt: new Date().toISOString(),
+      sourceType: uploadedFileInfo ? (uploadedFileInfo.isBinary ? 'ai' : 'file') : 'paste',
+    };
+    onSaveAndStartQuiz(pack, startImmediately);
+  };
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-semibold text-[var(--color-ink)]">
+            Thả file &amp; Tạo bài test tự động
+          </h1>
+          <p className="mt-1.5 text-sm text-[var(--color-ink-muted)]">
+            Hỗ trợ file Word (.docx), .txt, .md, .csv, .json, PDF hoặc ảnh chụp đề thi kèm đáp án (kể cả đáp án gạch chân/tô đậm hoặc bảng đáp án cuối trang).
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setQuizTitle('Đề mẫu Sinh học 12 — Di truyền');
+              setRawText(SAMPLE_PASTE_TEXT);
+              handleOfflineParse(SAMPLE_PASTE_TEXT, 'Đề mẫu Sinh học 12 — Di truyền');
+            }}
+            className="rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
+          >
+            Nạp đề mẫu có giải thích
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setQuizTitle('Đề mẫu Hóa – Sinh (Bảng đáp án cuối)');
+              setRawText(SAMPLE_BOTTOM_KEY_TEXT);
+              handleOfflineParse(
+                SAMPLE_BOTTOM_KEY_TEXT,
+                'Đề mẫu Hóa – Sinh (Bảng đáp án cuối)'
+              );
+            }}
+            className="rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
+          >
+            Nạp mẫu bảng đáp án cuối
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadSampleFile}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Tải file mẫu (.txt)</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Left: Dropzone + Raw Input */}
+        <div className="space-y-5 lg:col-span-6">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) void processFile(file);
+            }}
+            className={`rounded-2xl border-2 border-dashed p-6 text-center transition-colors ${
+              isDragging
+                ? 'border-[var(--color-rose-med)] bg-[var(--color-rose-tint)]'
+                : 'border-[var(--color-border-warm)] bg-[var(--color-surface)]'
+            }`}
+          >
+            <UploadCloud
+              className="mx-auto h-9 w-9 text-[var(--color-rose-med)]"
+              aria-hidden="true"
+            />
+            <p className="mt-3 text-sm font-semibold text-[var(--color-ink)]">
+              Kéo thả tệp câu hỏi &amp; đáp án vào đây
+            </p>
+            <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
+              Word (.docx), .txt, .md, .csv, .json phân tích tức thì · PDF &amp; Ảnh chụp dùng AI trích xuất
+            </p>
+            <div className="mt-4 flex justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="rounded-lg bg-[var(--color-surface-soft)] px-4 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-border-warm)] whitespace-nowrap"
+              >
+                Chọn tệp từ máy
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".docx,.txt,.md,.csv,.json,.pdf,image/*"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void processFile(file);
+                  e.currentTarget.value = '';
+                }}
+              />
+            </div>
+
+            {uploadedFileInfo && (
+              <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-sage-med)]">
+                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Đã nạp: {uploadedFileInfo.name}</span>
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+            <label
+              htmlFor="raw-quiz-textarea"
+              className="block text-sm font-semibold text-[var(--color-ink)]"
+            >
+              Hoặc dán trực tiếp nội dung câu hỏi &amp; đáp án
+            </label>
+            <p className="mt-0.5 text-xs text-[var(--color-ink-muted)]">
+              Hỗ trợ cả Trắc nghiệm A/B/C/D, Đúng/Sai a-b-c-d (Đ-S-Đ-S) và Trả lời ngắn
+            </p>
+            <textarea
+              id="raw-quiz-textarea"
+              rows={12}
+              value={rawText}
+              onChange={(e) => setRawText(e.target.value)}
+              placeholder={`Ví dụ:\nCâu 1: Đơn vị cấu tạo cơ bản của NST là gì?\nA. Nucleosome\nB. Ribosome\nC. Polysome\nD. Centromere\nĐáp án: A`}
+              className="mt-3 w-full rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-3.5 font-mono text-xs leading-relaxed text-[var(--color-ink)] focus:border-[var(--color-rose-med)] focus:outline-none"
+            />
+
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => handleOfflineParse(rawText)}
+                disabled={!rawText.trim() || isParsingAi}
+                className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-rose-med)] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] disabled:opacity-50 whitespace-nowrap"
+              >
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                <span>Phân tích nhanh (Offline)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleAiParse()}
+                disabled={(!rawText.trim() && !uploadedFileInfo?.base64) || isParsingAi}
+                className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-2.5 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-soft)] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Sparkles className="h-4 w-4 text-[var(--color-rose-med)]" aria-hidden="true" />
+                <span>{isParsingAi ? 'Đang trích xuất...' : 'Phân tích thông minh bằng AI'}</span>
+              </button>
+            </div>
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-2.5 rounded-xl bg-[var(--color-rose-tint)] p-3.5 text-xs leading-relaxed text-[var(--color-rose-med)]"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {statusMessage && !errorMsg && (
+              <div className="mt-4 flex items-start gap-2.5 rounded-xl bg-[var(--color-sage-tint)] p-3.5 text-xs font-medium text-[var(--color-sage-med)]">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{statusMessage}</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right: Preview & Test Config */}
+        <div className="space-y-5 lg:col-span-6">
+          <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+            <h2 className="font-display text-xl font-semibold text-[var(--color-ink)]">
+              Cấu hình &amp; Xem trước bài kiểm tra
+            </h2>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="block text-xs font-medium text-[var(--color-ink-muted)] sm:col-span-2">
+                Tên bài kiểm tra
+                <input
+                  type="text"
+                  value={quizTitle}
+                  onChange={(e) => setQuizTitle(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
+                />
+              </label>
+
+              <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
+                Môn học
+                <select
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value as Subject)}
+                  className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm text-[var(--color-ink)]"
+                >
+                  <option value="Sinh học">Sinh học</option>
+                  <option value="Hóa học">Hóa học</option>
+                  <option value="Toán học">Toán học</option>
+                  <option value="Khác">Khác</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-5 border-b border-[var(--color-border-warm)] pb-4">
+              <label className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
+                <span>Thời gian (phút):</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={180}
+                  value={durationMinutes}
+                  onChange={(e) => setDurationMinutes(Number(e.target.value) || 10)}
+                  className="w-16 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-2.5 py-1 text-sm font-mono text-[var(--color-ink)] tabular-nums"
+                />
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={shuffleQuestions}
+                  onChange={(e) => setShuffleQuestions(e.target.checked)}
+                  className="accent-[var(--color-rose-med)]"
+                />
+                <span>Trộn câu hỏi</span>
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--color-ink)]">
+                <input
+                  type="checkbox"
+                  checked={shuffleOptions}
+                  onChange={(e) => setShuffleOptions(e.target.checked)}
+                  className="accent-[var(--color-rose-med)]"
+                />
+                <span>Trộn đáp án ABCD</span>
+              </label>
+            </div>
+
+            {warnings.length > 0 && (
+              <div className="mt-4 rounded-xl bg-[var(--color-amber-tint)] p-3.5 text-xs text-[var(--color-amber-med)]">
+                <p className="font-semibold">Lưu ý cần kiểm tra lại:</p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {parsedQuestions.length === 0 ? (
+              <div className="mt-6 rounded-xl bg-[var(--color-surface-soft)] p-8 text-center">
+                <p className="text-sm font-medium text-[var(--color-ink)]">
+                  Chưa có câu hỏi nào được tạo
+                </p>
+                <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
+                  Thả tệp hoặc bấm “Nạp đề mẫu” ở góc trên bên phải để xem thử cấu trúc bài test ngay.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="mt-4 max-h-[420px] divide-y divide-[var(--color-border-warm)] overflow-y-auto pr-1">
+                  {parsedQuestions.map((q, idx) => (
+                    <div
+                      key={q.id}
+                      className="py-4 first:pt-1 last:pb-1"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="text-xs font-medium text-[var(--color-ink-muted)]">
+                          Câu {idx + 1} ·{' '}
+                          {q.type === 'mcq'
+                            ? 'Trắc nghiệm 4 lựa chọn'
+                            : q.type === 'true_false'
+                              ? 'Đúng / Sai (4 ý)'
+                              : 'Trả lời ngắn'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteParsedQuestion(q.id)}
+                          aria-label={`Xóa câu ${idx + 1}`}
+                          className="text-[var(--color-ink-muted)] hover:text-[var(--color-rose-med)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      <p className="mt-1.5 text-sm font-medium text-[var(--color-ink)]">
+                        {q.prompt}
+                      </p>
+
+                      {q.type === 'mcq' && q.options && (
+                        <div className="mt-2.5 space-y-1.5">
+                          {q.options.map((opt, optIdx) => {
+                            const isCorrect = q.correctOption === opt.label;
+                            return (
+                              <button
+                                key={`${q.id}-${opt.label}-${optIdx}`}
+                                type="button"
+                                onClick={() => handleUpdateMcqCorrect(q.id, opt.label)}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-xs transition-colors ${
+                                  isCorrect
+                                    ? 'bg-[var(--color-sage-tint)] font-semibold text-[var(--color-sage-med)]'
+                                    : 'bg-[var(--color-canvas)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                                }`}
+                              >
+                                <span>
+                                  {opt.label}. {opt.text}
+                                </span>
+                                {isCorrect && <span className="shrink-0">Đáp án đúng</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {q.type === 'true_false' && q.subItems && (
+                        <div className="mt-2.5 space-y-1.5">
+                          {q.subItems.map((sub, subIdx) => (
+                            <div
+                              key={`${q.id}-${sub.label}-${subIdx}`}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--color-canvas)] px-3 py-1.5 text-xs"
+                            >
+                              <span className="text-[var(--color-ink)]">
+                                {sub.label}) {sub.text}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleTrueFalseItem(q.id, sub.label)}
+                                className={`rounded px-2 py-0.5 font-semibold shrink-0 ${
+                                  sub.isTrue
+                                    ? 'bg-[var(--color-sage-tint)] text-[var(--color-sage-med)]'
+                                    : 'bg-[var(--color-rose-tint)] text-[var(--color-rose-med)]'
+                                }`}
+                              >
+                                {sub.isTrue ? 'Đúng' : 'Sai'}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {q.type === 'short_answer' && (
+                        <p className="mt-2 text-xs font-semibold text-[var(--color-sage-med)]">
+                          Đáp số: {q.correctAnswerText}
+                        </p>
+                      )}
+
+                      {q.explanation && (
+                        <p className="mt-2 text-xs leading-relaxed text-[var(--color-ink-muted)]">
+                          Giải thích: {q.explanation}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-[var(--color-border-warm)] pt-4">
+                  <button
+                    type="button"
+                    onClick={() => handleFinalize(true)}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-rose-med)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
+                  >
+                    <Play className="h-4 w-4" aria-hidden="true" />
+                    <span>Lưu &amp; Làm bài ngay ({parsedQuestions.length} câu)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleFinalize(false)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-2.5 text-sm font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
+                  >
+                    <Save className="h-4 w-4" aria-hidden="true" />
+                    <span>Chỉ lưu vào kho đề</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

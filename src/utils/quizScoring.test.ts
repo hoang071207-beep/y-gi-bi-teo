@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculateTrueFalsePoints,
+  gradeQuizAttempt,
+  isShortAnswerMatch,
+  shuffleQuizQuestions,
+} from './quizScoring';
+import type { QuizPack } from '../types/study';
+
+test('calculates 2025 THPT True/False partial credit rubric accurately', () => {
+  assert.equal(calculateTrueFalsePoints(0, 4), 0);
+  assert.equal(calculateTrueFalsePoints(1, 4), 0.1);
+  assert.equal(calculateTrueFalsePoints(2, 4), 0.25);
+  assert.equal(calculateTrueFalsePoints(3, 4), 0.5);
+  assert.equal(calculateTrueFalsePoints(4, 4), 1.0);
+});
+
+test('normalizes Vietnamese decimal commas in short answers', () => {
+  assert.equal(isShortAnswerMatch('8,2', '8.2'), true);
+  assert.equal(isShortAnswerMatch(' 24,50 ', '24.5'), true);
+  assert.equal(isShortAnswerMatch('9,1', '8,2'), false);
+});
+
+test('grades mixed MCQ, True/False, and Short Answer quiz accurately', () => {
+  const quiz: QuizPack = {
+    id: 'test-quiz',
+    title: 'Đề tổng hợp',
+    subject: 'Sinh học',
+    durationMinutes: 15,
+    createdAt: '2026-12-22T00:00:00Z',
+    sourceType: 'sample',
+    questions: [
+      {
+        id: 'q1',
+        type: 'mcq',
+        subject: 'Sinh học',
+        prompt: 'Q1',
+        options: [
+          { label: 'A', text: 'Opt A' },
+          { label: 'B', text: 'Opt B' },
+        ],
+        correctOption: 'B',
+      },
+      {
+        id: 'q2',
+        type: 'true_false',
+        subject: 'Sinh học',
+        prompt: 'Q2',
+        subItems: [
+          { label: 'a', text: 's1', isTrue: true },
+          { label: 'b', text: 's2', isTrue: false },
+          { label: 'c', text: 's3', isTrue: true },
+          { label: 'd', text: 's4', isTrue: false },
+        ],
+      },
+      {
+        id: 'q3',
+        type: 'short_answer',
+        subject: 'Sinh học',
+        prompt: 'Q3',
+        correctAnswerText: '12,5',
+      },
+    ],
+  };
+
+  const result = gradeQuizAttempt(
+    quiz,
+    {
+      q1: { type: 'mcq', selectedOption: 'B' },
+      q2: { type: 'true_false', selections: { a: true, b: false, c: true, d: true } }, // 3/4 -> 0.5
+      q3: { type: 'short_answer', text: '12.5' },
+    },
+    120
+  );
+
+  assert.equal(result.totalEarned, 2.5);
+  assert.equal(result.totalMax, 3);
+  assert.equal(result.correctCount, 2);
+  assert.equal(result.scoreOutOfTen, 8.33);
+});
+
+test('shuffles MCQ options while preserving the right answer label mapping', () => {
+  const questions = [
+    {
+      id: 'q1',
+      type: 'mcq' as const,
+      subject: 'Hóa học' as const,
+      prompt: 'Chọn chất đúng',
+      options: [
+        { label: 'A' as const, text: 'Sai 1' },
+        { label: 'B' as const, text: 'Đáp án đúng' },
+        { label: 'C' as const, text: 'Sai 2' },
+        { label: 'D' as const, text: 'Sai 3' },
+      ],
+      correctOption: 'B' as const,
+    },
+  ];
+
+  const shuffled = shuffleQuizQuestions(questions, false, true, () => 0.1);
+  const matchedOption = shuffled[0].options?.find(
+    (o) => o.label === shuffled[0].correctOption
+  );
+  assert.equal(matchedOption?.text, 'Đáp án đúng');
+});

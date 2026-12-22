@@ -1,0 +1,264 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { GoogleGenAI } from '@google/genai';
+
+const PORT = 3000;
+
+const QUIZ_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', description: 'Short Vietnamese title for the exam pack' },
+    subject: {
+      type: 'string',
+      enum: ['Sinh học', 'Hóa học', 'Toán học', 'Khác'],
+      description: 'Detected subject',
+    },
+    questions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: {
+            type: 'string',
+            enum: ['mcq', 'true_false', 'short_answer'],
+          },
+          subject: {
+            type: 'string',
+            enum: ['Sinh học', 'Hóa học', 'Toán học', 'Khác'],
+          },
+          prompt: { type: 'string' },
+          options: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+                text: { type: 'string' },
+              },
+              required: ['label', 'text'],
+            },
+          },
+          correctOption: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+          subItems: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string', enum: ['a', 'b', 'c', 'd'] },
+                text: { type: 'string' },
+                isTrue: { type: 'boolean' },
+              },
+              required: ['label', 'text', 'isTrue'],
+            },
+          },
+          correctAnswerText: { type: 'string' },
+          explanation: { type: 'string' },
+        },
+        required: ['type', 'subject', 'prompt'],
+      },
+    },
+  },
+  required: ['title', 'subject', 'questions'],
+};
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '20mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+    });
+  });
+
+  app.post('/api/parse-quiz', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({
+        error:
+          'Chưa cấu hình GEMINI_API_KEY cho tính năng AI đọc ảnh/PDF. Bạn vẫn có thể dùng nút "Phân tích nhanh (Offline)" cho file .txt/.md/.csv/.json hoặc văn bản thuần.',
+      });
+    }
+
+    const { text, fileBase64, mimeType, fileName, titleHint } = req.body as {
+      text?: string;
+      fileBase64?: string;
+      mimeType?: string;
+      fileName?: string;
+      titleHint?: string;
+    };
+
+    if ((!text || !text.trim()) && !fileBase64) {
+      return res.status(400).json({
+        error: 'Vui lòng dán nội dung câu hỏi hoặc tải lên một tệp đề thi.',
+      });
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const systemInstruction = `Bạn là trợ lý chuyển đổi đề thi THPT / đại học khối B (Toán, Hóa, Sinh) tại Việt Nam sang JSON có cấu trúc.
+Quy tắc bắt buộc:
+1. Trích xuất ĐẦY ĐỦ tất cả câu hỏi có trong tài liệu hoặc văn bản theo đúng thứ tự.
+2. Phân loại đúng dạng câu hỏi:
+   - "mcq": trắc nghiệm 4 lựa chọn A, B, C, D (điền options và correctOption).
+   - "true_false": câu hỏi Đúng/Sai gồm 4 ý a, b, c, d (điền subItems với isTrue: true/false).
+   - "short_answer": câu trả lời ngắn / tự luận điền số (điền correctAnswerText).
+3. Nếu đáp án nằm ở bảng đáp án cuối tài liệu hoặc đánh dấu (*, gạch chân, tô đậm), hãy ghép chính xác về từng câu.
+4. Viết phần explanation ngắn gọn, rõ ràng bằng tiếng Việt để học sinh hiểu vì sao chọn đáp án đó (nếu đề chưa có lời giải, hãy giải thích ngắn gọn chính xác).`;
+
+      const promptText = `Hãy phân tích nội dung đề thi sau (tên file gợi ý: ${fileName || 'Không rõ'}, tiêu đề gợi ý: ${titleHint || 'Đề ôn thi'}) và xuất JSON theo schema.${text ? `\n\nNội dung văn bản:\n${text}` : ''}`;
+
+      const inputContent: Array<Record<string, unknown>> = [];
+      if (fileBase64 && mimeType) {
+        if (mimeType.startsWith('image/')) {
+          inputContent.push({
+            type: 'image',
+            mime_type: mimeType,
+            data: fileBase64,
+          });
+        } else {
+          inputContent.push({
+            type: 'document',
+            mime_type: mimeType,
+            data: fileBase64,
+          });
+        }
+      }
+      inputContent.push({
+        type: 'text',
+        text: promptText,
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: inputContent as never,
+        system_instruction: systemInstruction,
+        generation_config: {
+          thinking_level: 'low',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: QUIZ_JSON_SCHEMA,
+        },
+        store: false,
+      });
+
+      const rawOutput = interaction.output_text?.trim();
+      if (!rawOutput) {
+        return res.status(502).json({
+          error: 'AI không trả về dữ liệu đề thi. Vui lòng thử lại hoặc dùng Phân tích nhanh.',
+        });
+      }
+
+      const parsed = JSON.parse(rawOutput) as {
+        title?: string;
+        subject?: string;
+        questions?: Array<Record<string, unknown>>;
+      };
+
+      const questions = (parsed.questions ?? []).map((q, idx) => ({
+        id: `ai-q-${Date.now()}-${idx + 1}`,
+        type: q.type ?? 'mcq',
+        subject: q.subject ?? parsed.subject ?? 'Khác',
+        prompt: String(q.prompt ?? '').trim(),
+        options: Array.isArray(q.options) ? q.options : undefined,
+        correctOption: q.correctOption ?? undefined,
+        subItems: Array.isArray(q.subItems) ? q.subItems : undefined,
+        correctAnswerText: q.correctAnswerText ? String(q.correctAnswerText) : undefined,
+        explanation: q.explanation ? String(q.explanation) : undefined,
+      }));
+
+      return res.json({
+        title: parsed.title || titleHint || 'Đề thi trích xuất bằng AI',
+        subject: parsed.subject || 'Khác',
+        questions,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Lỗi không xác định khi phân tích đề.';
+      return res.status(500).json({
+        error: `Không thể phân tích tài liệu qua AI: ${message}`,
+      });
+    }
+  });
+
+  app.post('/api/explain-question', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Chưa cấu hình GEMINI_API_KEY trong phần Secrets để dùng giải thích AI.',
+      });
+    }
+
+    const { prompt, correctAnswerSummary, subject } = req.body as {
+      prompt?: string;
+      correctAnswerSummary?: string;
+      subject?: string;
+    };
+
+    if (!prompt?.trim()) {
+      return res.status(400).json({ error: 'Thiếu nội dung câu hỏi cần giải thích.' });
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Môn: ${subject || 'Khối B'}\nCâu hỏi: ${prompt}\nĐáp án chuẩn: ${correctAnswerSummary || 'Chưa rõ'}\n\nHãy giải thích ngắn gọn (3-5 câu), dễ hiểu vì sao đáp án đó đúng và chỉ ra mẹo tránh bẫy nếu có.`,
+        system_instruction:
+          'Bạn là gia sư ôn thi đại học khối B (Toán, Hóa, Sinh) tận tâm, giải thích súc tích, chuẩn kiến thức sách giáo khoa Việt Nam bằng tiếng Việt.',
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const explanation = interaction.output_text?.trim();
+      if (!explanation) {
+        return res.status(502).json({ error: 'Không nhận được lời giải từ AI.' });
+      }
+      return res.json({ explanation });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Lỗi kết nối AI.';
+      return res.status(500).json({ error: `Không thể tạo giải thích: ${message}` });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distPath, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((error) => {
+  console.error('Failed to start server:', error);
+  process.exit(1);
+});
