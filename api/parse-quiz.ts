@@ -1,9 +1,5 @@
+import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
-import {
-  createRateLimiter,
-  safeParseJson,
-  verifyPasscode,
-} from '../src/utils/serverHelpers.js';
 
 interface ApiRequest {
   method?: string;
@@ -19,7 +15,9 @@ interface ApiResponse {
 }
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const rateLimiter = createRateLimiter({ maxRequests: 30, windowMs: 60 * 60 * 1000 });
+const RATE_LIMIT_MAX = 30;
+const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 const QUIZ_JSON_SCHEMA = {
   type: 'object',
@@ -83,6 +81,64 @@ function getHeader(req: ApiRequest, name: string): string | undefined {
   return Array.isArray(val) ? val[0] : val;
 }
 
+function verifyPasscode(provided?: string, expected?: string): boolean {
+  const exp = expected?.trim() ?? '';
+  if (!exp) return true;
+  const prov = provided?.trim() ?? '';
+  if (!prov) return false;
+  const expHash = crypto.createHash('sha256').update(exp).digest();
+  const provHash = crypto.createHash('sha256').update(prov).digest();
+  return crypto.timingSafeEqual(expHash, provHash);
+}
+
+function consumeRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const existing = rateBuckets.get(key);
+  if (!existing || now >= existing.resetAt) {
+    if (!existing && rateBuckets.size >= 5000) {
+      const oldest = rateBuckets.keys().next().value;
+      if (oldest !== undefined) rateBuckets.delete(oldest);
+    }
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return { allowed: true, retryAfterSeconds: Math.ceil(RATE_LIMIT_WINDOW_MS / 1000) };
+  }
+  if (existing.count >= RATE_LIMIT_MAX) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+    };
+  }
+  existing.count += 1;
+  return {
+    allowed: true,
+    retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+  };
+}
+
+function safeParseJson<T = unknown>(rawText: string): T {
+  let cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const firstBrace = cleaned.indexOf('{');
+  const firstBracket = cleaned.indexOf('[');
+  if (firstBrace >= 0 || firstBracket >= 0) {
+    const startIdx =
+      firstBrace >= 0 && firstBracket >= 0
+        ? Math.min(firstBrace, firstBracket)
+        : Math.max(firstBrace, firstBracket);
+    const lastIdx = cleaned.lastIndexOf(cleaned[startIdx] === '[' ? ']' : '}');
+    if (lastIdx > startIdx) {
+      cleaned = cleaned.slice(startIdx, lastIdx + 1).trim();
+    }
+  }
+
+  return JSON.parse(cleaned) as T;
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
@@ -99,7 +155,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   const forwarded = getHeader(req, 'x-forwarded-for');
   const clientIp = forwarded?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
-  const rate = rateLimiter.consume(clientIp);
+  const rate = consumeRateLimit(clientIp);
   if (!rate.allowed) {
     res.setHeader('Retry-After', String(rate.retryAfterSeconds));
     return res.status(429).json({
