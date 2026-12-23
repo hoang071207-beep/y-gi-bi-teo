@@ -14,10 +14,31 @@ interface ApiResponse {
   setHeader(name: string, value: string): void;
 }
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+const FALLBACK_MODELS = [
+  GEMINI_MODEL,
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-3-flash-preview',
+].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 const RATE_LIMIT_MAX = 30;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function isRetryableModelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number })?.status;
+  return (
+    status === 503 ||
+    status === 429 ||
+    status === 404 ||
+    /503|429|404|UNAVAILABLE|NOT_FOUND|high demand|overloaded|RESOURCE_EXHAUSTED/i.test(msg)
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 const QUIZ_JSON_SCHEMA = {
   type: 'object',
@@ -240,18 +261,46 @@ Quy tắc bắt buộc:
     }
     parts.push({ text: promptText });
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: [{ role: 'user', parts: parts as never }],
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseJsonSchema: QUIZ_JSON_SCHEMA,
-      },
-    });
+    let rawOutput = '';
+    let lastError: unknown = null;
 
-    const rawOutput = response.text?.trim();
+    for (let i = 0; i < FALLBACK_MODELS.length; i += 1) {
+      const modelName = FALLBACK_MODELS[i];
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: [{ role: 'user', parts: parts as never }],
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseJsonSchema: QUIZ_JSON_SCHEMA,
+          },
+        });
+        const text = response.text?.trim();
+        if (text) {
+          rawOutput = text;
+          break;
+        }
+      } catch (err) {
+        lastError = err;
+        console.warn(`parse-quiz model ${modelName} failed:`, err);
+        if (!isRetryableModelError(err) || i === FALLBACK_MODELS.length - 1) {
+          break;
+        }
+        await sleep(300);
+      }
+    }
+
     if (!rawOutput) {
+      if (lastError && isRetryableModelError(lastError)) {
+        return res.status(503).json({
+          error:
+            'Máy chủ AI Gemini đang quá tải tạm thời. Bạn có thể bấm thử lại sau vài giây hoặc dùng "Phân tích nhanh (Offline)" miễn phí nhé!',
+        });
+      }
+      if (lastError) {
+        throw lastError;
+      }
       return res.status(502).json({
         error: 'AI không trả về dữ liệu đề thi. Vui lòng thử lại hoặc dùng Phân tích nhanh.',
       });

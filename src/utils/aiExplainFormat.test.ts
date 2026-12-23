@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { QuizQuestion } from '../types/study';
+import {
+  buildOptionsContext,
+  parseStructuredExplanation,
+  sanitizeAiExplanation,
+} from './aiExplainFormat';
+
+test('buildOptionsContext formats MCQ options and True/False subItems', () => {
+  const mcq: QuizQuestion = {
+    id: 'q1',
+    type: 'mcq',
+    subject: 'Sinh học',
+    prompt: 'Đối tượng Mendel chọn?',
+    options: [
+      { label: 'A', text: 'Dị hợp' },
+      { label: 'B', text: 'Thuần chủng tương phản' },
+    ],
+    correctOption: 'B',
+  };
+  assert.equal(buildOptionsContext(mcq), 'A. Dị hợp\nB. Thuần chủng tương phản');
+
+  const tf: QuizQuestion = {
+    id: 'q2',
+    type: 'true_false',
+    subject: 'Hóa học',
+    prompt: 'Xét các phát biểu:',
+    subItems: [
+      { label: 'a', text: 'Na phản ứng với nước', isTrue: true },
+      { label: 'b', text: 'Cu tan trong HCl loãng', isTrue: false },
+    ],
+  };
+  assert.equal(
+    buildOptionsContext(tf),
+    'a) Na phản ứng với nước\nb) Cu tan trong HCl loãng'
+  );
+});
+
+test('sanitizeAiExplanation strips think tags, greetings, and closing chatter', () => {
+  const raw = `<think>reasoning...</think>
+Chào bạn, câu hỏi này rất hay!
+**Đáp án & Bản chất:** Chọn C vì Mendel dùng bố mẹ thuần chủng.
+**Loại trừ đáp án sai:** A, B, D sai vì đời con không đồng tính.
+**Mẹo nhớ nhanh:** Mendel luôn bắt đầu từ dòng thuần (P thuần chủng).
+Chúc bạn học tốt nhé!`;
+
+  const cleaned = sanitizeAiExplanation(raw);
+  assert.ok(!cleaned.includes('Chào bạn'));
+  assert.ok(!cleaned.includes('Chúc bạn'));
+  assert.ok(!cleaned.includes('<think>'));
+
+  const sections = parseStructuredExplanation(cleaned);
+  assert.equal(sections.length, 3);
+  assert.equal(sections[0].label, 'Đáp án & Bản chất');
+  assert.equal(sections[1].label, 'Loại trừ đáp án sai');
+  assert.equal(sections[2].label, 'Mẹo nhớ nhanh');
+});

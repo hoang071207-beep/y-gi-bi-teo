@@ -21,6 +21,7 @@ import type {
   UserAnswer,
 } from '../types/study';
 import { gradeQuizAttempt, isQuestionAnswered } from '../utils/quizScoring';
+import { parseStructuredExplanation } from '../utils/aiExplainFormat';
 import { MathText } from './MathText';
 
 interface QuizRunnerProps {
@@ -102,22 +103,25 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     onFinishRef.current = onFinishAttempt;
   }, [onFinishAttempt]);
 
-  // Reset runner whenever activeQuiz changes
+  const activeQuizId = activeQuiz?.id ?? null;
+  const activeQuizDuration = activeQuiz?.durationMinutes ?? 15;
+
+  // Reset runner ONLY when switching to a different quiz ID (not when explanation is cached on activeQuiz)
   useEffect(() => {
-    if (!activeQuiz) {
+    if (!activeQuizId) {
       setTimerReadyForQuizId(null);
       return;
     }
     setAnswers({});
     setFlaggedIds(new Set());
     setCurrentIndex(0);
-    setSecondsLeft(Math.max(1, activeQuiz.durationMinutes) * 60);
+    setSecondsLeft(Math.max(1, activeQuizDuration) * 60);
     setElapsedSeconds(0);
     setAttemptResult(null);
     setClinicDraftId(null);
     setClinicNote('');
-    setTimerReadyForQuizId(activeQuiz.id);
-  }, [activeQuiz]);
+    setTimerReadyForQuizId(activeQuizId);
+  }, [activeQuizId, activeQuizDuration]);
 
   // Countdown timer while test is in progress
   useEffect(() => {
@@ -435,10 +439,36 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                 )}
 
                 {(question.explanation || aiExplanations[question.id]) ? (
-                  <div className="mt-3 rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)] break-words">
-                    <span className="font-semibold">Giải thích: </span>
-                    <MathText text={aiExplanations[question.id] ?? question.explanation ?? ''} />
-                  </div>
+                  (() => {
+                    const rawExplain = aiExplanations[question.id] ?? question.explanation ?? '';
+                    const sections = parseStructuredExplanation(rawExplain);
+                    const hasLabels = sections.some((s) => Boolean(s.label));
+                    return (
+                      <div className="animate-explain-reveal mt-3 rounded-xl border border-[var(--color-rose-med)]/15 bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)] break-words">
+                        {hasLabels ? (
+                          <div className="space-y-1.5">
+                            {sections.map((sec, sIdx) => (
+                              <p key={sIdx}>
+                                {sec.label && (
+                                  <span className="font-semibold text-[var(--color-rose-med)]">
+                                    {sec.label}:{' '}
+                                  </span>
+                                )}
+                                <MathText text={sec.body} />
+                              </p>
+                            ))}
+                          </div>
+                        ) : (
+                          <>
+                            <span className="font-semibold text-[var(--color-rose-med)]">
+                              Giải thích:{' '}
+                            </span>
+                            <MathText text={rawExplain} />
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()
                 ) : (
                   <div className="mt-3">
                     <button
@@ -465,15 +495,28 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                           setExplainingId(null);
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] transition-all hover:border-[var(--color-rose-med)]/40 hover:bg-[var(--color-surface-soft)] active:scale-[0.98] disabled:opacity-60"
                     >
-                      <Sparkles className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
+                      <Sparkles
+                        className={`h-3.5 w-3.5 text-[var(--color-rose-med)] ${
+                          explainingId === question.id ? 'animate-spin' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
                       <span>
                         {explainingId === question.id
                           ? 'Đang hỏi gia sư AI...'
-                          : 'Giải thích câu này bằng AI'}
+                          : explainErrors[question.id]
+                            ? 'Thử hỏi lại gia sư AI'
+                            : 'Giải thích câu này bằng AI'}
                       </span>
                     </button>
+                    {explainingId === question.id && (
+                      <div
+                        aria-live="polite"
+                        className="animate-ai-shimmer mt-2 h-10 w-full rounded-xl border border-[var(--color-border-warm)]"
+                      />
+                    )}
                     {explainErrors[question.id] && (
                       <p className="mt-1.5 text-xs text-[var(--color-rose-med)]">
                         {explainErrors[question.id]}

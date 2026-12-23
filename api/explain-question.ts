@@ -14,12 +14,38 @@ interface ApiResponse {
   setHeader(name: string, value: string): void;
 }
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+const GEMINI_MODELS = [
+  GEMINI_MODEL,
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-3-flash-preview',
+].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
+
+const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+const OPENROUTER_MODELS = [
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'google/gemma-3-27b-it:free',
+  'deepseek/deepseek-r1-0528:free',
+];
+const CEREBRAS_MODELS = ['llama-3.3-70b', 'llama3.1-8b'];
+const MISTRAL_MODELS = ['mistral-small-latest'];
+
 const RATE_LIMIT_MAX = 30;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 const explainCache = new Map<string, string>();
 const MAX_CACHE_SIZE = 500;
+
+const STRICT_SYSTEM_INSTRUCTION = `Bạn là gia sư ôn thi THPT Quốc gia khối B (Toán, Hóa, Sinh). Nhiệm vụ duy nhất: giải thích chính xác câu hỏi được giao theo chuẩn SGK Việt Nam.
+
+QUY TẮC BẮT BUỘC:
+1. CHỈ trả lời đúng 3 mục sau (mỗi mục 1-2 câu súc tích, xuống dòng rõ ràng):
+Đáp án & Bản chất: <nêu ngắn gọn cơ sở lý thuyết/công thức dẫn đến đáp án đúng>
+Loại trừ đáp án sai: <chỉ rõ vì sao các phương án nhiễu/ý còn lại sai; nếu là câu trả lời ngắn thì nêu lỗi tính toán hay gặp>
+Mẹo nhớ nhanh: <1 mẹo hoặc từ khóa ngắn để tránh bẫy khi gặp lại>
+2. TUYỆT ĐỐI KHÔNG viết lời chào, không khen câu hỏi, không chúc học tốt, không mở bài/kết bài, không nói lan man ngoài câu hỏi.
+3. Có thể dùng công thức ngắn dạng $...$ khi cần.`;
 
 function getHeader(req: ApiRequest, name: string): string | undefined {
   const val = req.headers[name.toLowerCase()];
@@ -61,9 +87,101 @@ function consumeRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: nu
   };
 }
 
-function buildCacheKey(subject?: string, prompt?: string, summary?: string): string {
+function getGeminiKeys(): string[] {
+  const rawList = [
+    ...(process.env.GEMINI_API_KEYS || '').split(/[,\n;]+/),
+    process.env.GEMINI_API_KEY || '',
+  ];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const raw of rawList) {
+    const trimmed = raw.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      keys.push(trimmed);
+    }
+  }
+  return keys;
+}
+
+function sanitizeExplanation(raw: string): string {
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const lines = withoutThink
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Drop leading chitchat/greetings if any model still outputs them
+  while (
+    lines.length > 1 &&
+    /^(chào|xin chào|dưới đây|đây là|câu hỏi này|tuyệt vời|rất vui|oke|ok\b|chắc chắn)/i.test(
+      lines[0].replace(/^\*+/, '')
+    )
+  ) {
+    lines.shift();
+  }
+  // Drop trailing sign-off lines
+  while (
+    lines.length > 1 &&
+    /^(chúc bạn|hy vọng|nếu bạn cần|hãy hỏi thêm|cố gắng lên)/i.test(
+      lines[lines.length - 1].replace(/^\*+/, '')
+    )
+  ) {
+    lines.pop();
+  }
+
+  return lines.join('\n').trim();
+}
+
+function buildCacheKey(
+  subject?: string,
+  prompt?: string,
+  summary?: string,
+  optionsText?: string
+): string {
   const norm = (v?: string) => (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  return `${norm(subject)}|${norm(prompt)}|${norm(summary)}`;
+  return `${norm(subject)}|${norm(prompt)}|${norm(summary)}|${norm(optionsText)}`;
+}
+
+async function callOpenAICompatible(params: {
+  url: string;
+  apiKey: string;
+  model: string;
+  userPrompt: string;
+  extraHeaders?: Record<string, string>;
+}): Promise<string> {
+  const res = await fetch(params.url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.apiKey}`,
+      ...(params.extraHeaders ?? {}),
+    },
+    body: JSON.stringify({
+      model: params.model,
+      temperature: 0.15,
+      max_tokens: 480,
+      messages: [
+        { role: 'system', content: STRICT_SYSTEM_INSTRUCTION },
+        { role: 'user', content: params.userPrompt },
+      ],
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status}: ${errText.slice(0, 140)}`);
+  }
+
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = data.choices?.[0]?.message?.content?.trim() || '';
+  if (!content) {
+    throw new Error('Empty AI content');
+  }
+  return content;
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -92,13 +210,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     prompt?: string;
     correctAnswerSummary?: string;
     subject?: string;
+    optionsContext?: string;
   };
 
   if (!body.prompt?.trim()) {
     return res.status(400).json({ error: 'Thiếu nội dung câu hỏi cần giải thích.' });
   }
 
-  const cacheKey = buildCacheKey(body.subject, body.prompt, body.correctAnswerSummary);
+  const cacheKey = buildCacheKey(
+    body.subject,
+    body.prompt,
+    body.correctAnswerSummary,
+    body.optionsContext
+  );
   const cached = explainCache.get(cacheKey);
   if (cached) {
     explainCache.delete(cacheKey);
@@ -118,40 +242,144 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  const geminiKeys = getGeminiKeys();
+  const groqKey = process.env.GROQ_API_KEY?.trim() || '';
+  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() || '';
+  const cerebrasKey = process.env.CEREBRAS_API_KEY?.trim() || '';
+  const mistralKey = process.env.MISTRAL_API_KEY?.trim() || '';
+
+  if (!geminiKeys.length && !groqKey && !openRouterKey && !cerebrasKey && !mistralKey) {
     return res.status(503).json({
-      error: 'Chưa cấu hình GEMINI_API_KEY trong phần Environment Variables để dùng giải thích AI.',
+      error:
+        'Chưa cấu hình API Key AI (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY) trong Environment Variables.',
     });
   }
 
-  try {
+  const userPrompt = [
+    `Môn: ${body.subject || 'Khối B'}`,
+    `Câu hỏi: ${body.prompt.trim()}`,
+    body.optionsContext?.trim() ? `Các phương án:\n${body.optionsContext.trim()}` : '',
+    `Đáp án chuẩn: ${body.correctAnswerSummary || 'Chưa rõ'}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  let rawExplanation = '';
+
+  // Tier 1: Gemini (multi-key × multi-model)
+  for (const apiKey of geminiKeys) {
+    if (rawExplanation) break;
     const ai = new GoogleGenAI({ apiKey });
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: `Môn: ${body.subject || 'Khối B'}\nCâu hỏi: ${body.prompt}\nĐáp án chuẩn: ${body.correctAnswerSummary || 'Chưa rõ'}\n\nHãy giải thích ngắn gọn (3-5 câu), dễ hiểu vì sao đáp án đó đúng và chỉ ra mẹo tránh bẫy nếu có.`,
-      config: {
-        systemInstruction:
-          'Bạn là gia sư ôn thi đại học khối B (Toán, Hóa, Sinh) tận tâm, giải thích súc tích, chuẩn kiến thức sách giáo khoa Việt Nam bằng tiếng Việt.',
-      },
-    });
+    for (const modelName of GEMINI_MODELS) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: userPrompt,
+          config: {
+            systemInstruction: STRICT_SYSTEM_INSTRUCTION,
+            temperature: 0.15,
+            maxOutputTokens: 480,
+          },
+        });
+        const text = response.text?.trim();
+        if (text) {
+          rawExplanation = text;
+          break;
+        }
+      } catch (err) {
+        console.warn(`explain-question Gemini(${modelName}) failed:`, err instanceof Error ? err.message : err);
+      }
+    }
+  }
 
-    const explanation = response.text?.trim();
-    if (!explanation) {
-      return res.status(502).json({ error: 'Không nhận được lời giải từ AI.' });
+  // Tier 2: Groq (free, ultra-fast)
+  if (!rawExplanation && groqKey) {
+    for (const model of GROQ_MODELS) {
+      try {
+        rawExplanation = await callOpenAICompatible({
+          url: 'https://api.groq.com/openai/v1/chat/completions',
+          apiKey: groqKey,
+          model,
+          userPrompt,
+        });
+        if (rawExplanation) break;
+      } catch (err) {
+        console.warn(`explain-question Groq(${model}) failed:`, err instanceof Error ? err.message : err);
+      }
     }
-    if (explainCache.size >= MAX_CACHE_SIZE) {
-      const oldest = explainCache.keys().next().value;
-      if (oldest !== undefined) explainCache.delete(oldest);
+  }
+
+  // Tier 3: OpenRouter (:free models)
+  if (!rawExplanation && openRouterKey) {
+    for (const model of OPENROUTER_MODELS) {
+      try {
+        rawExplanation = await callOpenAICompatible({
+          url: 'https://openrouter.ai/api/v1/chat/completions',
+          apiKey: openRouterKey,
+          model,
+          userPrompt,
+          extraHeaders: {
+            'HTTP-Referer': 'https://tram-on-y.vercel.app',
+            'X-Title': 'Tram On Y',
+          },
+        });
+        if (rawExplanation) break;
+      } catch (err) {
+        console.warn(`explain-question OpenRouter(${model}) failed:`, err instanceof Error ? err.message : err);
+      }
     }
-    explainCache.set(cacheKey, explanation);
-    return res.status(200).json({ explanation, cached: false });
-  } catch (err) {
-    console.error('explain-question error:', err);
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    const safeDetail = rawMsg.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[KEY]').slice(0, 180);
-    return res.status(500).json({
-      error: `Không thể tạo giải thích từ AI lúc này (${safeDetail}).`,
+  }
+
+  // Tier 4a: Cerebras (free tier)
+  if (!rawExplanation && cerebrasKey) {
+    for (const model of CEREBRAS_MODELS) {
+      try {
+        rawExplanation = await callOpenAICompatible({
+          url: 'https://api.cerebras.ai/v1/chat/completions',
+          apiKey: cerebrasKey,
+          model,
+          userPrompt,
+        });
+        if (rawExplanation) break;
+      } catch (err) {
+        console.warn(`explain-question Cerebras(${model}) failed:`, err instanceof Error ? err.message : err);
+      }
+    }
+  }
+
+  // Tier 4b: Mistral (free tier)
+  if (!rawExplanation && mistralKey) {
+    for (const model of MISTRAL_MODELS) {
+      try {
+        rawExplanation = await callOpenAICompatible({
+          url: 'https://api.mistral.ai/v1/chat/completions',
+          apiKey: mistralKey,
+          model,
+          userPrompt,
+        });
+        if (rawExplanation) break;
+      } catch (err) {
+        console.warn(`explain-question Mistral(${model}) failed:`, err instanceof Error ? err.message : err);
+      }
+    }
+  }
+
+  if (!rawExplanation) {
+    return res.status(503).json({
+      error:
+        'Các máy chủ AI miễn phí đều đang bận tạm thời. Bạn đợi 5–10 giây rồi bấm "Thử hỏi lại gia sư AI" nhé!',
     });
   }
+
+  const explanation = sanitizeExplanation(rawExplanation);
+  if (!explanation) {
+    return res.status(502).json({ error: 'Không nhận được lời giải hợp lệ từ AI.' });
+  }
+
+  if (explainCache.size >= MAX_CACHE_SIZE) {
+    const oldest = explainCache.keys().next().value;
+    if (oldest !== undefined) explainCache.delete(oldest);
+  }
+  explainCache.set(cacheKey, explanation);
+  return res.status(200).json({ explanation, cached: false });
 }

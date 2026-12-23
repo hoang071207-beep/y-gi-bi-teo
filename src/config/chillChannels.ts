@@ -1,10 +1,12 @@
-export type ChillChannelKind = 'youtube' | 'rain' | 'spotify';
+export type ChillChannelKind = 'audio' | 'youtube' | 'rain' | 'spotify';
 
 export interface ChillChannelConfig {
   id: string;
   label: string;
   subtitle: string;
   kind: ChillChannelKind;
+  /** Đường dẫn file nhạc MP3 nội bộ (trong public/audio/). */
+  audioUrl?: string;
   /** Điền ID video hoặc playlist YouTube vào đây (để trống nếu dùng link tự dán). */
   youtubeId?: string;
   youtubeType?: 'video' | 'playlist';
@@ -20,10 +22,9 @@ export const CHILL_CHANNELS: ChillChannelConfig[] = [
   {
     id: 'xuong-rong',
     label: 'Xương Rồng',
-    subtitle: 'Dangrangto · Nhạc nền mặc định',
-    kind: 'youtube',
-    youtubeId: '4jjOH2FR6-E',
-    youtubeType: 'video',
+    subtitle: 'Dangrangto · Nhạc nền MP3',
+    kind: 'audio',
+    audioUrl: '/audio/xuong-rong.mp3',
   },
   {
     id: 'hoc-dem',

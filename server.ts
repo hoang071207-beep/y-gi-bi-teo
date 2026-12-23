@@ -9,9 +9,31 @@ import {
   safeParseJson,
   verifyPasscode,
 } from './src/utils/serverHelpers';
+import explainQuestionHandler from './api/explain-question';
 
 const PORT = Number(process.env.PORT) || 3000;
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+const FALLBACK_MODELS = [
+  GEMINI_MODEL,
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-3-flash-preview',
+].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
+
+function isRetryableModelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number })?.status;
+  return (
+    status === 503 ||
+    status === 429 ||
+    status === 404 ||
+    /503|429|404|UNAVAILABLE|NOT_FOUND|high demand|overloaded|RESOURCE_EXHAUSTED/i.test(msg)
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 const aiRateLimiter = createRateLimiter({
   maxRequests: 30,
@@ -114,6 +136,11 @@ async function startServer() {
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
       requiresPasscode: Boolean(process.env.APP_PASSCODE?.trim()),
     });
+  });
+
+  app.post('/api/resolve-spotify', async (req, res) => {
+    const mod = await import('./api/resolve-spotify');
+    return mod.default(req as never, res as never);
   });
 
   app.post('/api/parse-quiz', async (req, res) => {
@@ -233,79 +260,8 @@ Quy tắc bắt buộc:
     }
   });
 
-  app.post('/api/explain-question', async (req, res) => {
-    const expectedPasscode = process.env.APP_PASSCODE;
-    if (!verifyPasscode(req.get('x-app-passcode'), expectedPasscode)) {
-      return res.status(401).json({
-        code: 'PASSCODE_REQUIRED',
-        error:
-          'Cần nhập đúng mã truy cập (APP_PASSCODE) để dùng tính năng Giải thích bằng AI.',
-      });
-    }
-
-    const { prompt, correctAnswerSummary, subject } = req.body as {
-      prompt?: string;
-      correctAnswerSummary?: string;
-      subject?: string;
-    };
-
-    if (!prompt?.trim()) {
-      return res.status(400).json({ error: 'Thiếu nội dung câu hỏi cần giải thích.' });
-    }
-
-    const cacheKey = BoundedExplainCache.buildKey({
-      subject,
-      prompt,
-      correctAnswerSummary,
-    });
-    const cachedExplanation = explainCache.get(cacheKey);
-    if (cachedExplanation) {
-      return res.json({ explanation: cachedExplanation, cached: true });
-    }
-
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    const rate = aiRateLimiter.consume(clientIp);
-    if (!rate.allowed) {
-      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
-      return res.status(429).json({
-        code: 'RATE_LIMITED',
-        error:
-          'Bạn đã dùng hết 30 lượt AI trong giờ này. Bạn vẫn có thể tự ôn đáp án chuẩn hoặc thử lại sau ít phút nhé!',
-      });
-    }
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'Chưa cấu hình GEMINI_API_KEY trong phần Secrets để dùng giải thích AI.',
-      });
-    }
-
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-
-      const interaction = await ai.interactions.create({
-        model: GEMINI_MODEL,
-        input: `Môn: ${subject || 'Khối B'}\nCâu hỏi: ${prompt}\nĐáp án chuẩn: ${correctAnswerSummary || 'Chưa rõ'}\n\nHãy giải thích ngắn gọn (3-5 câu), dễ hiểu vì sao đáp án đó đúng và chỉ ra mẹo tránh bẫy nếu có.`,
-        system_instruction:
-          'Bạn là gia sư ôn thi đại học khối B (Toán, Hóa, Sinh) tận tâm, giải thích súc tích, chuẩn kiến thức sách giáo khoa Việt Nam bằng tiếng Việt.',
-        generation_config: { thinking_level: 'low' },
-        store: false,
-      });
-
-      const explanation = interaction.output_text?.trim();
-      if (!explanation) {
-        return res.status(502).json({ error: 'Không nhận được lời giải từ AI.' });
-      }
-      explainCache.set(cacheKey, explanation);
-      return res.json({ explanation, cached: false });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Lỗi kết nối AI.';
-      return res.status(500).json({ error: `Không thể tạo giải thích: ${message}` });
-    }
+  app.post('/api/explain-question', (req, res) => {
+    void explainQuestionHandler(req as never, res as never);
   });
 
   if (process.env.NODE_ENV !== 'production') {

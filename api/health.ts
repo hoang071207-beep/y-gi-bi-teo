@@ -14,9 +14,20 @@ export default function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
+  const hasGeminiKey = Boolean(
+    process.env.GEMINI_API_KEY?.trim() || process.env.GEMINI_API_KEYS?.trim()
+  );
+  const hasFallbackProviders = Boolean(
+    process.env.GROQ_API_KEY?.trim() ||
+      process.env.OPENROUTER_API_KEY?.trim() ||
+      process.env.CEREBRAS_API_KEY?.trim() ||
+      process.env.MISTRAL_API_KEY?.trim()
+  );
+
   return res.status(200).json({
     ok: true,
-    hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+    hasGeminiKey,
+    hasAnyAiKey: hasGeminiKey || hasFallbackProviders,
     requiresPasscode: Boolean(process.env.APP_PASSCODE?.trim()),
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   });

@@ -80,6 +80,167 @@ html.dark {
   }
 }
 
+/* ===== Trạm Ôn Y — Signature Medical & Study Micro-Animations ===== */
+@keyframes pageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastSlide {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ecgDraw {
+  0% {
+    stroke-dashoffset: 160;
+    opacity: 0.35;
+  }
+  45% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  85% {
+    stroke-dashoffset: 0;
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: -160;
+    opacity: 0.25;
+  }
+}
+
+@keyframes heartbeatLubDub {
+  0%, 100% {
+    transform: scale(1);
+  }
+  14% {
+    transform: scale(1.18);
+  }
+  28% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.12);
+  }
+  65% {
+    transform: scale(1);
+  }
+}
+
+@keyframes floatGentle {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes eqBounce {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes aiShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes explainReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-page-enter {
+  animation: pageEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-toast-slide {
+  animation: toastSlide 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-ecg-path {
+  stroke-dasharray: 160;
+  stroke-dashoffset: 160;
+  animation: ecgDraw 2.8s ease-in-out infinite;
+}
+
+.animate-heartbeat {
+  animation: heartbeatLubDub 2.2s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.animate-float-gentle {
+  animation: floatGentle 3.8s ease-in-out infinite;
+}
+
+.animate-explain-reveal {
+  animation: explainReveal 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-ai-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-soft) 0%,
+    var(--color-rose-tint) 50%,
+    var(--color-surface-soft) 100%
+  );
+  background-size: 200% 100%;
+  animation: aiShimmer 1.4s linear infinite;
+}
+
+.eq-bar {
+  width: 2.5px;
+  border-radius: 9999px;
+  background-color: var(--color-rose-med);
+  transform-origin: bottom;
+  animation: eqBounce 0.9s ease-in-out infinite;
+}
+
+.eq-bar-1 { height: 10px; animation-duration: 0.72s; animation-delay: 0ms; }
+.eq-bar-2 { height: 14px; animation-duration: 0.95s; animation-delay: 140ms; }
+.eq-bar-3 { height: 8px;  animation-duration: 0.68s; animation-delay: 260ms; }
+.eq-bar-4 { height: 12px; animation-duration: 0.85s; animation-delay: 90ms; }
+
+.card-interactive {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 220ms ease,
+              box-shadow 220ms ease;
+}
+
+.card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--color-rose-med) 38%, var(--color-border-warm));
+  box-shadow: 0 10px 24px -14px color-mix(in srgb, var(--color-rose-med) 28%, transparent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

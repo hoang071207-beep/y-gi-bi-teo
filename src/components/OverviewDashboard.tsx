@@ -214,9 +214,26 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         <div className="flex flex-col justify-between rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-8 lg:col-span-7">
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm font-medium text-[var(--color-rose-med)]">
-                Khối B · Toán – Hóa – Sinh · {profile.targetSchool}
-              </p>
+              <div className="flex items-center gap-2.5">
+                <p className="text-sm font-medium text-[var(--color-rose-med)]">
+                  Khối B · Toán – Hóa – Sinh · {profile.targetSchool}
+                </p>
+                <svg
+                  viewBox="0 0 84 22"
+                  className="hidden h-5 w-16 text-[var(--color-rose-med)] sm:block"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M2 12 H18 L24 12 L29 4 L35 19 L41 8 L46 12 H82"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="animate-ecg-path"
+                  />
+                </svg>
+              </div>
               <button
                 type="button"
                 onClick={() => setIsEditingGoal((v) => !v)}
@@ -322,18 +339,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </div>
         </div>
 
-        <div className="overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)] lg:col-span-5">
+        <div className="group overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)] lg:col-span-5">
           {!heroImgFailed ? (
             <img
               src={HERO_IMG}
               alt="Bàn học ôn thi ngành Y ấm áp với ống nghe, sổ tay sinh học và tách trà nóng"
               referrerPolicy="no-referrer"
               onError={() => setHeroImgFailed(true)}
-              className="h-64 w-full object-cover lg:h-full"
+              className="h-64 w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03] lg:h-full"
             />
           ) : (
             <div className="flex h-64 w-full flex-col items-center justify-center p-6 text-center lg:h-full">
-              <Heart className="h-10 w-10 text-[var(--color-rose-med)]" aria-hidden="true" />
+              <Heart className="animate-heartbeat h-10 w-10 text-[var(--color-rose-med)]" aria-hidden="true" />
               <p className="mt-3 font-display text-lg font-medium text-[var(--color-ink)]">
                 Bàn học nhỏ cho ước mơ blouse trắng
               </p>
@@ -347,7 +364,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         aria-label="Chỉ số ôn thi"
         className="grid grid-cols-2 gap-4 lg:grid-cols-4"
       >
-        <div className="rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+        <div className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
             <Calendar className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>Đếm ngược ngày thi</span>
@@ -361,7 +378,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
 
-        <div className="rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+        <div className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
             <BookOpen className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>Kho đề đã tạo</span>
@@ -375,9 +392,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
 
-        <div className="rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+        <div className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
-            <Heart className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
+            <Heart className="animate-heartbeat h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>Bệnh án lỗi sai</span>
           </div>
           <p className="mt-2 flex items-baseline gap-1.5 text-[var(--color-ink)]">

@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|registerSW\\.js|sw\\.js|workbox-.*|manifest\\.json|version\\.json|icon\\.svg|apple-touch-icon\\.png|pwa-.*).*)",
+      "source": "/((?!api/|assets/|audio/|registerSW\\.js|sw\\.js|workbox-.*|manifest\\.json|version\\.json|icon\\.svg|apple-touch-icon\\.png|pwa-.*).*)",
       "destination": "/index.html"
     }
   ],

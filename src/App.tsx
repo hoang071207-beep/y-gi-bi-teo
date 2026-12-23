@@ -41,6 +41,7 @@ import {
   getCachedAiExplanation,
   setCachedAiExplanation,
 } from './utils/aiExplainCache';
+import { buildOptionsContext } from './utils/aiExplainFormat';
 import { mergeSeedItemsById } from './utils/seedMerge';
 import { APP_VERSION } from './version';
 
@@ -487,6 +488,7 @@ export default function App() {
             prompt: question.prompt,
             correctAnswerSummary,
             subject: question.subject,
+            optionsContext: buildOptionsContext(question),
           }),
         });
         const rawBody = await response.text();
@@ -822,7 +824,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="mx-auto mt-4 max-w-[1200px] px-4 sm:px-6"
+          className="animate-toast-slide mx-auto mt-4 max-w-[1200px] px-4 sm:px-6"
         >
           <div className="rounded-xl border border-[var(--color-sage-med)]/30 bg-[var(--color-sage-tint)] px-4 py-2.5 text-sm font-medium text-[var(--color-sage-med)]">
             {toastMsg}
@@ -831,6 +833,7 @@ export default function App() {
       )}
 
       <main className="mx-auto max-w-[1200px] px-4 pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:px-6">
+        <div key={activeTab} className="animate-page-enter">
         {activeTab === 'overview' && (
           <OverviewDashboard
             profile={profile}
@@ -905,6 +908,7 @@ export default function App() {
             onDeleteFlashcard={handleDeleteFlashcard}
           />
         )}
+        </div>
       </main>
 
       <OfflineIndicator />
