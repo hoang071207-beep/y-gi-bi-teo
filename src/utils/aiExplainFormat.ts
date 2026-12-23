@@ -3,6 +3,7 @@ import type { QuizQuestion } from '../types/study';
 export interface ExplanationSection {
   label?: string;
   body: string;
+  lines: string[];
 }
 
 export function buildOptionsContext(question: QuizQuestion): string {
@@ -43,27 +44,30 @@ export function sanitizeAiExplanation(raw: string): string {
 }
 
 const SECTION_RE =
-  /^(?:\*\*|-\s*\*\*|•\s*\*\*|-\s*|•\s*)?(Đáp án\s*&\s*Bản chất|Loại trừ đáp án sai|Mẹo nhớ nhanh)(?:\*\*)?\s*:\s*(.*)$/i;
+  /^(?:\*\*|-\s*\*\*|•\s*\*\*|-\s*|•\s*)?(Đáp án\s*&\s*Lời giải chi tiết|Đáp án\s*&\s*Bản chất|Loại trừ đáp án sai|Mẹo nhớ nhanh)(?:\*\*)?\s*:\s*(.*)$/i;
 
 export function parseStructuredExplanation(text: string): ExplanationSection[] {
   const cleaned = sanitizeAiExplanation(text);
   if (!cleaned) return [];
 
-  const lines = cleaned.split(/\r?\n/);
+  const rawLines = cleaned.split(/\r?\n/);
   const sections: ExplanationSection[] = [];
 
-  for (const line of lines) {
+  for (const line of rawLines) {
     const match = line.match(SECTION_RE);
     if (match) {
+      const inlineBody = match[2].replace(/^\*\*\s*/, '').trim();
       sections.push({
         label: match[1].replace(/\s+/g, ' '),
-        body: match[2].replace(/^\*\*\s*/, '').trim(),
+        body: inlineBody,
+        lines: inlineBody ? [inlineBody] : [],
       });
     } else if (sections.length > 0) {
       const prev = sections[sections.length - 1];
-      prev.body = prev.body ? `${prev.body} ${line}` : line;
+      prev.lines.push(line);
+      prev.body = prev.lines.join('\n');
     } else {
-      sections.push({ body: line });
+      sections.push({ body: line, lines: [line] });
     }
   }
 

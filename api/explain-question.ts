@@ -37,15 +37,43 @@ const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 const explainCache = new Map<string, string>();
 const MAX_CACHE_SIZE = 500;
 
-const STRICT_SYSTEM_INSTRUCTION = `Bạn là gia sư ôn thi THPT Quốc gia khối B (Toán, Hóa, Sinh). Nhiệm vụ duy nhất: giải thích chính xác câu hỏi được giao theo chuẩn SGK Việt Nam.
+const STRICT_SYSTEM_INSTRUCTION = `Bạn là gia sư chuyên luyện thi đại học khối B (Toán, Hóa, Sinh) tại Việt Nam. Nhiệm vụ duy nhất: viết lời giải SIÊU CHI TIẾT như sách giải chuẩn SGK Việt Nam (chương trình GDPT 2018) cho đúng câu hỏi được giao.
 
 QUY TẮC BẮT BUỘC:
-1. CHỈ trả lời đúng 3 mục sau (mỗi mục 1-2 câu súc tích, xuống dòng rõ ràng):
-Đáp án & Bản chất: <nêu ngắn gọn cơ sở lý thuyết/công thức dẫn đến đáp án đúng>
-Loại trừ đáp án sai: <chỉ rõ vì sao các phương án nhiễu/ý còn lại sai; nếu là câu trả lời ngắn thì nêu lỗi tính toán hay gặp>
-Mẹo nhớ nhanh: <1 mẹo hoặc từ khóa ngắn để tránh bẫy khi gặp lại>
+1. CHỈ trả lời đúng 3 mục sau (dùng xuống dòng rõ ràng cho từng bước, tổng khoảng 10-16 dòng):
+Đáp án & Lời giải chi tiết:
+- Trình bày từng bước rõ ràng (Bước 1, Bước 2, ...), viết đầy đủ công thức, phương trình, biến đổi trung gian cho tới kết quả cuối cùng.
+- Với câu hỏi Đúng/Sai có các ý a, b, c, d: phân tích riêng từng ý a), b), c), d) vì sao Đúng hoặc Sai.
+Loại trừ đáp án sai:
+- Chỉ rõ từng phương án nhiễu (A, B, C, D) sai ở điểm nào; nếu là câu trả lời ngắn thì chỉ ra lỗi tính toán/bẫy đơn vị thường gặp.
+Mẹo nhớ nhanh:
+- 1-2 mẹo cốt lõi, công thức giải nhanh hoặc từ khóa tránh bẫy.
 2. TUYỆT ĐỐI KHÔNG viết lời chào, không khen câu hỏi, không chúc học tốt, không mở bài/kết bài, không nói lan man ngoài câu hỏi.
-3. Có thể dùng công thức ngắn dạng $...$ khi cần.`;
+3. Bọc mọi công thức Toán/Hóa/Sinh bằng cú pháp KaTeX inline $...$ (ví dụ: $y' = 3x^2 - 3$, $n_{H_2} = 0,1\\text{ mol}$, $P: Aa \\times Aa \\to F_1$).`;
+
+function getSubjectGuidance(subject?: string, questionType?: string): string {
+  const s = (subject || '').toLowerCase();
+  const parts: string[] = [];
+  if (s.includes('toán')) {
+    parts.push(
+      'Yêu cầu môn Toán: Nêu rõ định lý/công thức áp dụng, trình bày đầy đủ từng bước biến đổi đại số/đạo hàm/tích phân/xác suất (có xét dấu hoặc bảng biến thiên dạng chữ nếu là khảo sát hàm số) đến kết quả cuối cùng.'
+    );
+  } else if (s.includes('hóa')) {
+    parts.push(
+      'Yêu cầu môn Hóa: Viết đầy đủ phương trình hóa học đã cân bằng, tính số mol ($n$) từng chất, trình bày rõ các định luật bảo toàn (khối lượng, electron, nguyên tố, điện tích) từng bước đến kết quả.'
+    );
+  } else if (s.includes('sinh')) {
+    parts.push(
+      'Yêu cầu môn Sinh: Giải thích bản chất cơ chế sinh học chuẩn SGK; nếu có tính toán di truyền/ADN/NST/quần thể thì viết rõ công thức, sơ đồ lai ($P \\to G_P \\to F_1$) và từng bước tính đến kết quả.'
+    );
+  }
+  if (questionType === 'true_false') {
+    parts.push(
+      'Đây là câu Đúng/Sai 4 ý: bắt buộc giải thích riêng và kết luận Đúng/Sai cho từng ý a), b), c), d).'
+    );
+  }
+  return parts.join('\n');
+}
 
 function getHeader(req: ApiRequest, name: string): string | undefined {
   const val = req.headers[name.toLowerCase()];
@@ -160,13 +188,13 @@ async function callOpenAICompatible(params: {
     body: JSON.stringify({
       model: params.model,
       temperature: 0.15,
-      max_tokens: 480,
+      max_tokens: 1400,
       messages: [
         { role: 'system', content: STRICT_SYSTEM_INSTRUCTION },
         { role: 'user', content: params.userPrompt },
       ],
     }),
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(18000),
   });
 
   if (!res.ok) {
@@ -211,19 +239,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     correctAnswerSummary?: string;
     subject?: string;
     optionsContext?: string;
+    questionType?: string;
+    forceRefresh?: boolean;
   };
 
   if (!body.prompt?.trim()) {
     return res.status(400).json({ error: 'Thiếu nội dung câu hỏi cần giải thích.' });
   }
 
-  const cacheKey = buildCacheKey(
+  const cacheKey = `v2|${buildCacheKey(
     body.subject,
     body.prompt,
     body.correctAnswerSummary,
     body.optionsContext
-  );
-  const cached = explainCache.get(cacheKey);
+  )}`;
+  const cached = body.forceRefresh ? undefined : explainCache.get(cacheKey);
   if (cached) {
     explainCache.delete(cacheKey);
     explainCache.set(cacheKey, cached);
@@ -255,8 +285,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   }
 
+  const subjectGuidance = getSubjectGuidance(body.subject, body.questionType);
   const userPrompt = [
     `Môn: ${body.subject || 'Khối B'}`,
+    subjectGuidance,
     `Câu hỏi: ${body.prompt.trim()}`,
     body.optionsContext?.trim() ? `Các phương án:\n${body.optionsContext.trim()}` : '',
     `Đáp án chuẩn: ${body.correctAnswerSummary || 'Chưa rõ'}`,
@@ -278,7 +310,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           config: {
             systemInstruction: STRICT_SYSTEM_INSTRUCTION,
             temperature: 0.15,
-            maxOutputTokens: 480,
+            maxOutputTokens: 1400,
           },
         });
         const text = response.text?.trim();

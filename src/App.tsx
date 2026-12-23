@@ -477,8 +477,15 @@ export default function App() {
   };
 
   const handleExplainQuestion = useCallback(
-    async (question: QuizQuestion, correctAnswerSummary: string): Promise<string> => {
-      const cached = getCachedAiExplanation(question, correctAnswerSummary);
+    async (
+      question: QuizQuestion,
+      correctAnswerSummary: string,
+      options?: { forceRefresh?: boolean }
+    ): Promise<string> => {
+      const forceRefresh = Boolean(options?.forceRefresh);
+      const cached = forceRefresh
+        ? null
+        : getCachedAiExplanation(question, correctAnswerSummary);
       let explanation = cached;
       if (!explanation) {
         const response = await fetch('/api/explain-question', {
@@ -489,6 +496,8 @@ export default function App() {
             correctAnswerSummary,
             subject: question.subject,
             optionsContext: buildOptionsContext(question),
+            questionType: question.type,
+            forceRefresh,
           }),
         });
         const rawBody = await response.text();

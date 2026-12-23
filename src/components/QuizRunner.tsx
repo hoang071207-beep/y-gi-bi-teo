@@ -38,7 +38,8 @@ interface QuizRunnerProps {
   savedClinicQuestionIds: Set<string>;
   onExplainQuestion: (
     question: QuizQuestion,
-    correctAnswerSummary: string
+    correctAnswerSummary: string,
+    options?: { forceRefresh?: boolean }
   ) => Promise<string>;
   onOpenStudio: () => void;
   onBackToOverview: () => void;
@@ -443,28 +444,88 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     const rawExplain = aiExplanations[question.id] ?? question.explanation ?? '';
                     const sections = parseStructuredExplanation(rawExplain);
                     const hasLabels = sections.some((s) => Boolean(s.label));
+                    const isLoadingThis = explainingId === question.id;
                     return (
-                      <div className="animate-explain-reveal mt-3 rounded-xl border border-[var(--color-rose-med)]/15 bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)] break-words">
+                      <div className="animate-explain-reveal mt-3 space-y-2 rounded-xl border border-[var(--color-rose-med)]/15 bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)] break-words">
                         {hasLabels ? (
-                          <div className="space-y-1.5">
+                          <div className="space-y-2.5">
                             {sections.map((sec, sIdx) => (
-                              <p key={sIdx}>
+                              <div key={sIdx} className="space-y-1">
                                 {sec.label && (
-                                  <span className="font-semibold text-[var(--color-rose-med)]">
-                                    {sec.label}:{' '}
-                                  </span>
+                                  <p className="font-semibold text-[var(--color-rose-med)]">
+                                    {sec.label}:
+                                  </p>
                                 )}
-                                <MathText text={sec.body} />
-                              </p>
+                                <div className="space-y-1 pl-1">
+                                  {sec.lines.map((line, lIdx) => (
+                                    <p key={lIdx} className="leading-relaxed">
+                                      <MathText text={line} />
+                                    </p>
+                                  ))}
+                                </div>
+                              </div>
                             ))}
                           </div>
                         ) : (
-                          <>
+                          <div>
                             <span className="font-semibold text-[var(--color-rose-med)]">
                               Giải thích:{' '}
                             </span>
                             <MathText text={rawExplain} />
-                          </>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-warm)]/60 pt-2">
+                          <button
+                            type="button"
+                            disabled={isLoadingThis}
+                            onClick={async () => {
+                              setExplainingId(question.id);
+                              setExplainErrors((prev) => ({ ...prev, [question.id]: '' }));
+                              try {
+                                const text = await onExplainQuestion(
+                                  question,
+                                  qRes.correctAnswerSummary,
+                                  { forceRefresh: true }
+                                );
+                                setAiExplanations((prev) => ({ ...prev, [question.id]: text }));
+                              } catch (err) {
+                                setExplainErrors((prev) => ({
+                                  ...prev,
+                                  [question.id]:
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Không thể lấy giải thích chi tiết từ AI.',
+                                }));
+                              } finally {
+                                setExplainingId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--color-ink-muted)] transition-colors hover:text-[var(--color-rose-med)] disabled:opacity-60"
+                          >
+                            <Sparkles
+                              className={`h-3 w-3 text-[var(--color-rose-med)] ${
+                                isLoadingThis ? 'animate-spin' : ''
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isLoadingThis
+                                ? 'Đang soạn lời giải siêu chi tiết...'
+                                : 'Giải chi tiết lại bằng AI'}
+                            </span>
+                          </button>
+                          {explainErrors[question.id] && (
+                            <span className="text-[11px] text-[var(--color-rose-med)]">
+                              {explainErrors[question.id]}
+                            </span>
+                          )}
+                        </div>
+                        {isLoadingThis && (
+                          <div
+                            aria-live="polite"
+                            className="animate-ai-shimmer h-8 w-full rounded-lg border border-[var(--color-border-warm)]"
+                          />
                         )}
                       </div>
                     );
