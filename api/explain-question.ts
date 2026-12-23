@@ -3,7 +3,7 @@ import {
   BoundedExplainCache,
   createRateLimiter,
   verifyPasscode,
-} from '../src/utils/serverHelpers';
+} from '../src/utils/serverHelpers.js';
 
 interface ApiRequest {
   method?: string;

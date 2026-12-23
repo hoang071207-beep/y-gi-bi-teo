@@ -489,9 +489,18 @@ export default function App() {
             subject: question.subject,
           }),
         });
-        const data = (await response.json()) as { explanation?: string; error?: string };
+        const rawBody = await response.text();
+        let data: { explanation?: string; error?: string } = {};
+        try {
+          data = rawBody ? (JSON.parse(rawBody) as typeof data) : {};
+        } catch {
+          // Non-JSON response from proxy/server
+        }
         if (!response.ok || !data.explanation) {
-          throw new Error(data.error || 'Không thể tạo giải thích từ AI.');
+          throw new Error(
+            data.error ||
+              `Máy chủ AI đang bận hoặc gặp sự cố (${response.status}). Vui lòng thử lại sau.`
+          );
         }
         explanation = data.explanation;
         setCachedAiExplanation(question, correctAnswerSummary, explanation);
