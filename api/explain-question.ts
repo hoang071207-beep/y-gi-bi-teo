@@ -40,7 +40,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   }
 
-  const body = (req.body ?? {}) as {
+  let rawBody = req.body;
+  if (typeof rawBody === 'string') {
+    try {
+      rawBody = JSON.parse(rawBody);
+    } catch {
+      return res.status(400).json({ error: 'Dữ liệu gửi lên không đúng định dạng JSON.' });
+    }
+  }
+
+  const body = (rawBody ?? {}) as {
     prompt?: string;
     correctAnswerSummary?: string;
     subject?: string;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChillMiniPlayer } from './components/ChillMiniPlayer';
 import { FlashcardStudio } from './components/FlashcardStudio';
 import { MistakeClinic } from './components/MistakeClinic';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -154,6 +155,53 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
+
+  // Lifted Shift Timer state so switching tabs keeps timer & Góc chill in sync
+  const [shiftMinutes, setShiftMinutes] = useState(45);
+  const [shiftSecondsLeft, setShiftSecondsLeft] = useState(45 * 60);
+  const [isShiftRunning, setIsShiftRunning] = useState(false);
+  const [shiftBanner, setShiftBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isShiftRunning) return;
+    const timer = window.setInterval(() => {
+      setShiftSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isShiftRunning]);
+
+  useEffect(() => {
+    if (!isShiftRunning || shiftSecondsLeft > 0) return;
+    setIsShiftRunning(false);
+    setProfile((prev) => ({
+      ...prev,
+      completedShifts: prev.completedShifts + 1,
+      totalFocusMinutes: prev.totalFocusMinutes + shiftMinutes,
+    }));
+    setShiftBanner(
+      `Hoàn thành ca trực ${shiftMinutes} phút! Nhớ uống một ngụm nước ấm và thư giãn mắt 5 phút nhé.`
+    );
+    setShiftSecondsLeft(shiftMinutes * 60);
+  }, [isShiftRunning, shiftSecondsLeft, shiftMinutes]);
+
+  const handleChangeShiftMinutes = useCallback((mins: number) => {
+    const clamped = Math.max(1, Math.min(180, Math.round(mins) || 25));
+    setIsShiftRunning(false);
+    setShiftMinutes(clamped);
+    setShiftSecondsLeft(clamped * 60);
+    setShiftBanner(null);
+  }, []);
+
+  const handleToggleShiftRunning = useCallback(() => {
+    setShiftBanner(null);
+    setIsShiftRunning((r) => !r);
+  }, []);
+
+  const handleResetShift = useCallback(() => {
+    setIsShiftRunning(false);
+    setShiftSecondsLeft(shiftMinutes * 60);
+    setShiftBanner(null);
+  }, [shiftMinutes]);
 
   // Merge newly added seed items by ID on app update without overwriting user data
   useEffect(() => {
@@ -788,7 +836,13 @@ export default function App() {
             onOpenStudio={() => setActiveTab('studio')}
             onOpenClinic={() => setActiveTab('clinic')}
             onOpenFlashcards={() => setActiveTab('flashcards')}
-            onRecordShiftComplete={handleRecordShiftComplete}
+            shiftMinutes={shiftMinutes}
+            shiftSecondsLeft={shiftSecondsLeft}
+            isShiftRunning={isShiftRunning}
+            shiftBanner={shiftBanner}
+            onChangeShiftMinutes={handleChangeShiftMinutes}
+            onToggleShiftRunning={handleToggleShiftRunning}
+            onResetShift={handleResetShift}
             onExportBackup={handleExportBackup}
             onImportBackup={(file) => void handleImportBackup(file)}
             backupMeta={backupMeta}
@@ -845,6 +899,7 @@ export default function App() {
       </main>
 
       <OfflineIndicator />
+      <ChillMiniPlayer shiftRunning={isShiftRunning} />
 
       <SettingsModal
         isOpen={isSettingsOpen}

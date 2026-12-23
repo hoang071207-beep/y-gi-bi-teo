@@ -117,7 +117,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   }
 
-  const body = (req.body ?? {}) as {
+  let rawBody = req.body;
+  if (typeof rawBody === 'string') {
+    try {
+      rawBody = JSON.parse(rawBody);
+    } catch {
+      return res.status(400).json({ error: 'Dữ liệu gửi lên không đúng định dạng JSON.' });
+    }
+  }
+
+  const body = (rawBody ?? {}) as {
     text?: string;
     fileBase64?: string;
     mimeType?: string;
@@ -128,6 +137,24 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   if ((!body.text || !body.text.trim()) && !body.fileBase64) {
     return res.status(400).json({
       error: 'Vui lòng dán nội dung câu hỏi hoặc tải lên một tệp đề thi.',
+    });
+  }
+
+  const ALLOWED_MIMES = new Set([
+    'application/pdf',
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/gif',
+  ]);
+  if (body.fileBase64 && body.mimeType && !ALLOWED_MIMES.has(body.mimeType)) {
+    return res.status(400).json({
+      error: 'Định dạng tệp chưa hỗ trợ cho AI. Hãy dùng PDF hoặc ảnh PNG/JPG/WebP.',
+    });
+  }
+  if (body.fileBase64 && body.fileBase64.length > 4.4 * 1024 * 1024) {
+    return res.status(413).json({
+      error: 'Tệp vượt quá giới hạn dung lượng xử lý. Hãy nén nhỏ tệp hoặc chia nhỏ trang.',
     });
   }
 

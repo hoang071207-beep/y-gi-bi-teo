@@ -41,7 +41,13 @@ interface OverviewDashboardProps {
   onOpenStudio: () => void;
   onOpenClinic: () => void;
   onOpenFlashcards: () => void;
-  onRecordShiftComplete: (minutes: number) => void;
+  shiftMinutes: number;
+  shiftSecondsLeft: number;
+  isShiftRunning: boolean;
+  shiftBanner: string | null;
+  onChangeShiftMinutes: (minutes: number) => void;
+  onToggleShiftRunning: () => void;
+  onResetShift: () => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
   backupMeta: BackupMeta;
@@ -67,7 +73,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   onOpenStudio,
   onOpenClinic,
   onOpenFlashcards,
-  onRecordShiftComplete,
+  shiftMinutes,
+  shiftSecondsLeft,
+  isShiftRunning,
+  shiftBanner,
+  onChangeShiftMinutes,
+  onToggleShiftRunning,
+  onResetShift,
   onExportBackup,
   onImportBackup,
   backupMeta,
@@ -84,12 +96,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const [draftExamDate, setDraftExamDate] = useState(profile.examDate);
   const [draftScore, setDraftScore] = useState(String(profile.targetScore));
 
-  // Pomodoro shift state
-  const [shiftMinutes, setShiftMinutes] = useState(45);
-  const [secondsLeft, setSecondsLeft] = useState(45 * 60);
-  const [isRunning, setIsRunning] = useState(false);
-  const [shiftBanner, setShiftBanner] = useState<string | null>(null);
-
   // Encouragement note state
   const [noteIndex, setNoteIndex] = useState(0);
   const [showNoteForm, setShowNoteForm] = useState(false);
@@ -104,31 +110,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     setDraftExamDate(profile.examDate);
     setDraftScore(String(profile.targetScore));
   }, [profile]);
-
-  useEffect(() => {
-    if (!isRunning) return;
-    const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isRunning]);
-
-  useEffect(() => {
-    if (!isRunning || secondsLeft > 0) return;
-    setIsRunning(false);
-    onRecordShiftComplete(shiftMinutes);
-    setShiftBanner(
-      `Hoàn thành ca trực ${shiftMinutes} phút! Nhớ uống một ngụm nước ấm và thư giãn mắt 5 phút nhé.`
-    );
-    setSecondsLeft(shiftMinutes * 60);
-  }, [isRunning, secondsLeft, shiftMinutes, onRecordShiftComplete]);
-
-  const handleSelectPreset = (mins: number) => {
-    setIsRunning(false);
-    setShiftMinutes(mins);
-    setSecondsLeft(mins * 60);
-    setShiftBanner(null);
-  };
 
   const handleSaveGoal = (e: React.FormEvent) => {
     e.preventDefault();
@@ -183,8 +164,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     ? `Sao lưu gần nhất: ${new Date(backupMeta.lastBackupAt).toLocaleDateString('vi-VN')}`
     : 'Chưa từng xuất file sao lưu (.json)';
 
-  const formattedTimer = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(
-    secondsLeft % 60
+  const formattedTimer = `${String(Math.floor(shiftSecondsLeft / 60)).padStart(2, '0')}:${String(
+    shiftSecondsLeft % 60
   ).padStart(2, '0')}`;
 
   return (
@@ -675,25 +656,61 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   Chọn nhịp học vừa sức, xong ca nhớ uống nước và giãn vai
                 </p>
               </div>
-              <div
-                className="flex items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1"
-                role="group"
-                aria-label="Thời lượng ca trực"
-              >
-                {SHIFT_PRESETS.map((mins) => (
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="flex items-center gap-1 rounded-lg bg-[var(--color-surface-soft)] p-1"
+                  role="group"
+                  aria-label="Thời lượng ca trực"
+                >
+                  {SHIFT_PRESETS.map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => onChangeShiftMinutes(mins)}
+                      className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        shiftMinutes === mins
+                          ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
+                          : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                      }`}
+                    >
+                      {mins}p
+                    </button>
+                  ))}
+                </div>
+
+                {/* Bộ tăng chỉnh thời gian tùy ý */}
+                <div className="flex items-center gap-1 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-1.5 py-1">
                   <button
-                    key={mins}
                     type="button"
-                    onClick={() => handleSelectPreset(mins)}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                      shiftMinutes === mins
-                        ? 'bg-[var(--color-surface)] text-[var(--color-ink)] shadow-xs'
-                        : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
-                    }`}
+                    onClick={() => onChangeShiftMinutes(Math.max(5, shiftMinutes - 5))}
+                    aria-label="Giảm 5 phút"
+                    className="rounded px-2 py-1 text-xs font-semibold text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
                   >
-                    {mins} phút
+                    -5p
                   </button>
-                ))}
+                  <input
+                    type="number"
+                    min={1}
+                    max={180}
+                    value={shiftMinutes}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (!Number.isNaN(val) && val >= 1 && val <= 180) {
+                        onChangeShiftMinutes(val);
+                      }
+                    }}
+                    aria-label="Số phút ca trực tùy chỉnh"
+                    className="w-12 bg-transparent text-center font-mono text-xs font-semibold text-[var(--color-ink)] tabular-nums focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onChangeShiftMinutes(Math.min(180, shiftMinutes + 5))}
+                    aria-label="Tăng 5 phút"
+                    className="rounded px-2 py-1 text-xs font-semibold text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
+                  >
+                    +5p
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -708,13 +725,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setShiftBanner(null);
-                    setIsRunning((r) => !r);
-                  }}
+                  onClick={onToggleShiftRunning}
                   className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-rose-med)] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
                 >
-                  {isRunning ? (
+                  {isShiftRunning ? (
                     <>
                       <Pause className="h-4 w-4" aria-hidden="true" />
                       <span>Tạm nghỉ</span>
@@ -728,7 +742,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSelectPreset(shiftMinutes)}
+                  onClick={onResetShift}
                   aria-label="Đặt lại đồng hồ ca trực"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-sm font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
                 >

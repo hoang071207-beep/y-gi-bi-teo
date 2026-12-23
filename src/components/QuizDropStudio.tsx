@@ -55,6 +55,42 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
   const [isParsingAi, setIsParsingAi] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const compressImageToBase64 = (file: File): Promise<{ base64: string; mimeType: string }> =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      const objectUrl = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        const maxDim = 1600;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Không thể xử lý ảnh trên trình duyệt này.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const commaIndex = dataUrl.indexOf(',');
+        resolve({
+          base64: commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl,
+          mimeType: 'image/jpeg',
+        });
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Không thể đọc tệp ảnh đã chọn.'));
+      };
+      img.src = objectUrl;
+    });
+
   const readFileToBase64 = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -88,14 +124,30 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
           titleHint: quizTitle,
         }),
       });
-      const data = (await response.json()) as {
+      const rawBody = await response.text();
+      let data: {
         error?: string;
         title?: string;
         subject?: Subject;
         questions?: QuizQuestion[];
-      };
+      } = {};
+      try {
+        data = rawBody ? (JSON.parse(rawBody) as typeof data) : {};
+      } catch {
+        // Non-JSON response (e.g. 413 Payload Too Large or 502 HTML from proxy)
+      }
+
       if (!response.ok) {
-        setErrorMsg(data.error || 'Không thể phân tích tài liệu bằng AI.');
+        if (response.status === 413) {
+          setErrorMsg(
+            'Tệp quá nặng (vượt giới hạn 4.5MB của máy chủ). Hãy nén nhỏ PDF hoặc chụp ảnh rõ từng trang rồi thử lại.'
+          );
+          return;
+        }
+        setErrorMsg(
+          data.error ||
+            `Máy chủ AI phản hồi lỗi (${response.status}). Bạn vẫn có thể dán văn bản hoặc dùng tệp .docx/.txt với nút "Phân tích nhanh (Offline)".`
+        );
         return;
       }
       if (!data.questions || data.questions.length === 0) {
@@ -111,7 +163,9 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
         `Đã trích xuất thành công ${data.questions.length} câu hỏi từ tài liệu.`
       );
     } catch {
-      setErrorMsg('Lỗi kết nối tới máy chủ khi phân tích tài liệu.');
+      setErrorMsg(
+        'Không kết nối được tới máy chủ AI (có thể đang ngoại tuyến). Bạn vẫn có thể dùng "Phân tích nhanh (Offline)" cho file Word/.txt hoặc văn bản thuần.'
+      );
     } finally {
       setIsParsingAi(false);
     }
@@ -189,10 +243,32 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
       /\.(pdf|png|jpe?g|webp)$/i.test(file.name);
 
     if (isSupportedBinary) {
-      const base64 = await readFileToBase64(file);
-      const mimeType =
-        file.type ||
-        (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png');
+      const isImage =
+        file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+
+      if (!isImage && file.size > 3.2 * 1024 * 1024) {
+        setErrorMsg(
+          'Tệp PDF nặng hơn 3.2MB nên vượt giới hạn gửi lên AI. Bạn hãy tách bớt trang hoặc chuyển sang Word (.docx) để phân tích Offline ngay trên máy nhé.'
+        );
+        return;
+      }
+
+      let base64: string;
+      let mimeType: string;
+      try {
+        if (isImage) {
+          const compressed = await compressImageToBase64(file);
+          base64 = compressed.base64;
+          mimeType = compressed.mimeType;
+        } else {
+          base64 = await readFileToBase64(file);
+          mimeType = file.type || 'application/pdf';
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Không thể đọc tệp đã chọn.');
+        return;
+      }
+
       setUploadedFileInfo({
         name: file.name,
         mimeType,
