@@ -165,7 +165,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     return res.status(503).json({
       error:
@@ -282,8 +282,10 @@ Quy tắc bắt buộc:
     });
   } catch (err) {
     console.error('parse-quiz error:', err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const safeDetail = rawMsg.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[KEY]').slice(0, 180);
     return res.status(500).json({
-      error: 'Không thể phân tích tài liệu qua AI. Vui lòng kiểm tra định dạng tệp hoặc dùng Phân tích nhanh (Offline).',
+      error: `Không thể phân tích tài liệu qua AI (${safeDetail}). Bạn vẫn có thể dùng Phân tích nhanh (Offline).`,
     });
   }
 }

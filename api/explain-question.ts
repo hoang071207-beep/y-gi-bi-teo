@@ -118,7 +118,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     return res.status(503).json({
       error: 'Chưa cấu hình GEMINI_API_KEY trong phần Environment Variables để dùng giải thích AI.',
@@ -148,8 +148,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(200).json({ explanation, cached: false });
   } catch (err) {
     console.error('explain-question error:', err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const safeDetail = rawMsg.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[KEY]').slice(0, 180);
     return res.status(500).json({
-      error: 'Không thể tạo giải thích từ AI lúc này. Vui lòng thử lại sau.',
+      error: `Không thể tạo giải thích từ AI lúc này (${safeDetail}).`,
     });
   }
 }
