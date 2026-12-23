@@ -18,6 +18,6 @@ export default function handler(req: ApiRequest, res: ApiResponse) {
     ok: true,
     hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
     requiresPasscode: Boolean(process.env.APP_PASSCODE?.trim()),
-    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   });
 }
