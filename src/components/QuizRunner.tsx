@@ -68,9 +68,14 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   const [answers, setAnswers] = useState<Record<string, UserAnswer>>({});
   const [flaggedIds, setFlaggedIds] = useState<Set<string>>(new Set());
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(() =>
+    activeQuiz ? Math.max(1, activeQuiz.durationMinutes) * 60 : 0
+  );
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [attemptResult, setAttemptResult] = useState<QuizAttemptResult | null>(null);
+  const [timerReadyForQuizId, setTimerReadyForQuizId] = useState<string | null>(() =>
+    activeQuiz ? activeQuiz.id : null
+  );
 
   // Per-question clinic save popover state
   const [clinicDraftId, setClinicDraftId] = useState<string | null>(null);
@@ -99,34 +104,45 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
 
   // Reset runner whenever activeQuiz changes
   useEffect(() => {
-    if (!activeQuiz) return;
+    if (!activeQuiz) {
+      setTimerReadyForQuizId(null);
+      return;
+    }
     setAnswers({});
     setFlaggedIds(new Set());
     setCurrentIndex(0);
-    setSecondsLeft(activeQuiz.durationMinutes * 60);
+    setSecondsLeft(Math.max(1, activeQuiz.durationMinutes) * 60);
     setElapsedSeconds(0);
     setAttemptResult(null);
     setClinicDraftId(null);
     setClinicNote('');
+    setTimerReadyForQuizId(activeQuiz.id);
   }, [activeQuiz]);
 
   // Countdown timer while test is in progress
   useEffect(() => {
-    if (!activeQuiz || attemptResult) return;
+    if (!activeQuiz || attemptResult || timerReadyForQuizId !== activeQuiz.id) return;
     const timer = window.setInterval(() => {
       setElapsedSeconds((e) => e + 1);
       setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [activeQuiz, attemptResult]);
+  }, [activeQuiz, attemptResult, timerReadyForQuizId]);
 
-  // Auto-submit cleanly once timer reaches 0
+  // Auto-submit cleanly once timer reaches 0 (only after timer was initialized for this quiz)
   useEffect(() => {
-    if (!activeQuiz || attemptResult || secondsLeft > 0) return;
+    if (
+      !activeQuiz ||
+      attemptResult ||
+      timerReadyForQuizId !== activeQuiz.id ||
+      secondsLeft > 0
+    ) {
+      return;
+    }
     const result = gradeQuizAttempt(activeQuiz, answersRef.current, elapsedRef.current);
     setAttemptResult(result);
     onFinishRef.current(activeQuiz, result);
-  }, [activeQuiz, attemptResult, secondsLeft]);
+  }, [activeQuiz, attemptResult, secondsLeft, timerReadyForQuizId]);
 
   if (!activeQuiz) {
     return (

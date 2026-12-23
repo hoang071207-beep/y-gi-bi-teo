@@ -22,7 +22,7 @@ export const CHILL_CHANNELS: ChillChannelConfig[] = [
     label: 'Xương Rồng',
     subtitle: 'Dangrangto · Nhạc nền mặc định',
     kind: 'youtube',
-    youtubeId: '',
+    youtubeId: '4jjOH2FR6-E',
     youtubeType: 'video',
   },
   {
