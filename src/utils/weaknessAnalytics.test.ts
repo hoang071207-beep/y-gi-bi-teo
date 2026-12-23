@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeWeaknessAnalytics } from './weaknessAnalytics';
+import { computeB00Estimate, computeWeaknessAnalytics } from './weaknessAnalytics';
 import type { MistakeCase, ScoreHistoryEntry } from '../types/study';
 
 test('computes weakness analytics separated by subject and 3 question types', () => {
@@ -79,4 +79,46 @@ test('computes weakness analytics separated by subject and 3 question types', ()
   assert.equal(report.weakestQuestionType?.key, 'short_answer');
   assert.equal(report.weakestTopics[0]?.topicTitle, 'Di truyền học');
   assert.equal(report.topDiagnoses[0]?.diagnosis, 'Tính ẩu');
+});
+
+test('computes B00 estimated total out of 30 and gap to target', () => {
+  const history: ScoreHistoryEntry[] = [
+    {
+      id: '1',
+      quizId: 'q1',
+      quizTitle: 'Toán 1',
+      subject: 'Toán học',
+      scoreOutOfTen: 9.2,
+      correctCount: 9,
+      totalCount: 10,
+      elapsedSeconds: 100,
+      submittedAt: '2026-12-20T10:00:00Z',
+    },
+    {
+      id: '2',
+      quizId: 'q2',
+      quizTitle: 'Hóa 1',
+      subject: 'Hóa học',
+      scoreOutOfTen: 9.0,
+      correctCount: 9,
+      totalCount: 10,
+      elapsedSeconds: 100,
+      submittedAt: '2026-12-20T11:00:00Z',
+    },
+    {
+      id: '3',
+      quizId: 'q3',
+      quizTitle: 'Sinh 1',
+      subject: 'Sinh học',
+      scoreOutOfTen: 8.8,
+      correctCount: 9,
+      totalCount: 10,
+      elapsedSeconds: 100,
+      submittedAt: '2026-12-20T12:00:00Z',
+    },
+  ];
+  const est = computeB00Estimate(history, 28.5);
+  assert.equal(est.subjectsCovered, 3);
+  assert.equal(est.estimatedTotal, 27);
+  assert.equal(est.gapToTarget, 1.5);
 });

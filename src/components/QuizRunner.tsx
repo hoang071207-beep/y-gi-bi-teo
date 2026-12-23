@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,6 +21,7 @@ import type {
   UserAnswer,
 } from '../types/study';
 import { gradeQuizAttempt, isQuestionAnswered } from '../utils/quizScoring';
+import { MathText } from './MathText';
 
 interface QuizRunnerProps {
   activeQuiz: QuizPack | null;
@@ -80,6 +81,22 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   const [explainingId, setExplainingId] = useState<string | null>(null);
   const [explainErrors, setExplainErrors] = useState<Record<string, string>>({});
 
+  const answersRef = useRef(answers);
+  const elapsedRef = useRef(elapsedSeconds);
+  const onFinishRef = useRef(onFinishAttempt);
+
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
+
+  useEffect(() => {
+    elapsedRef.current = elapsedSeconds;
+  }, [elapsedSeconds]);
+
+  useEffect(() => {
+    onFinishRef.current = onFinishAttempt;
+  }, [onFinishAttempt]);
+
   // Reset runner whenever activeQuiz changes
   useEffect(() => {
     if (!activeQuiz) return;
@@ -98,19 +115,18 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     if (!activeQuiz || attemptResult) return;
     const timer = window.setInterval(() => {
       setElapsedSeconds((e) => e + 1);
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          // Auto-submit when timer expires
-          const result = gradeQuizAttempt(activeQuiz, answers, elapsedSeconds + 1);
-          setAttemptResult(result);
-          onFinishAttempt(activeQuiz, result);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [activeQuiz, attemptResult, answers, elapsedSeconds, onFinishAttempt]);
+  }, [activeQuiz, attemptResult]);
+
+  // Auto-submit cleanly once timer reaches 0
+  useEffect(() => {
+    if (!activeQuiz || attemptResult || secondsLeft > 0) return;
+    const result = gradeQuizAttempt(activeQuiz, answersRef.current, elapsedRef.current);
+    setAttemptResult(result);
+    onFinishRef.current(activeQuiz, result);
+  }, [activeQuiz, attemptResult, secondsLeft]);
 
   if (!activeQuiz) {
     return (
@@ -329,8 +345,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                   )}
                 </div>
 
-                <p className="mt-3 text-base font-medium text-[var(--color-ink)]">
-                  {question.prompt}
+                <p className="mt-3 text-base font-medium text-[var(--color-ink)] break-words">
+                  <MathText text={question.prompt} />
                 </p>
 
                 {question.type === 'mcq' && question.options && (
@@ -353,7 +369,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                                 : 'border-[var(--color-border-warm)] bg-[var(--color-canvas)] text-[var(--color-ink-muted)]'
                           }`}
                         >
-                          {opt.label}. {opt.text}
+                          {opt.label}. <MathText text={opt.text} />
                           {isCorrectOpt && ' (Đúng)'}
                           {isWrongSelected && ' (Bạn chọn)'}
                         </div>
@@ -380,8 +396,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                               : 'border-[var(--color-rose-med)]/40 bg-[var(--color-rose-tint)]/60'
                           }`}
                         >
-                          <span className="text-[var(--color-ink)]">
-                            {sub.label}) {sub.text}
+                          <span className="min-w-0 flex-1 break-words text-[var(--color-ink)]">
+                            {sub.label}) <MathText text={sub.text} />
                           </span>
                           <span className="text-xs font-semibold tabular-nums text-[var(--color-ink-muted)]">
                             Bạn chọn: {userChoice === undefined ? '—' : userChoice ? 'Đúng' : 'Sai'} · Đáp án:{' '}
@@ -403,9 +419,9 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                 )}
 
                 {(question.explanation || aiExplanations[question.id]) ? (
-                  <div className="mt-3 rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)]">
+                  <div className="mt-3 rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-sm leading-relaxed text-[var(--color-ink)] break-words">
                     <span className="font-semibold">Giải thích: </span>
-                    {aiExplanations[question.id] ?? question.explanation}
+                    <MathText text={aiExplanations[question.id] ?? question.explanation ?? ''} />
                   </div>
                 ) : (
                   <div className="mt-3">
@@ -585,8 +601,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
             </button>
           </div>
 
-          <p className="mt-5 text-lg font-medium leading-relaxed text-[var(--color-ink)]">
-            {currentQuestion.prompt}
+          <p className="mt-5 text-lg font-medium leading-relaxed text-[var(--color-ink)] break-words">
+            <MathText text={currentQuestion.prompt} />
           </p>
 
           {/* MCQ Options */}
@@ -618,7 +634,9 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     >
                       {opt.label}
                     </span>
-                    <span className="pt-0.5 leading-relaxed">{opt.text}</span>
+                    <span className="pt-0.5 leading-relaxed min-w-0 break-words">
+                      <MathText text={opt.text} />
+                    </span>
                   </button>
                 );
               })}
@@ -638,8 +656,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     key={`${currentQuestion.id}-${sub.label}-${subIdx}`}
                     className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-4 sm:flex-row sm:items-center"
                   >
-                    <p className="text-sm leading-relaxed text-[var(--color-ink)]">
-                      <span className="font-semibold">{sub.label})</span> {sub.text}
+                    <p className="text-sm leading-relaxed text-[var(--color-ink)] min-w-0 break-words">
+                      <span className="font-semibold">{sub.label})</span> <MathText text={sub.text} />
                     </p>
                     <div className="flex items-center gap-2 shrink-0">
                       <button

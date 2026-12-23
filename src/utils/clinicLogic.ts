@@ -6,8 +6,12 @@ import type {
   Subject,
 } from '../types/study';
 
-const REVIEW_INTERVAL_HOURS = [12, 24, 72];
+const REVIEW_INTERVAL_HOURS = [24, 72, 168]; // 1 -> 3 -> 7 days
 export const GRADUATION_STREAK = 3;
+
+function normalizePromptKey(q: Pick<QuizQuestion, 'subject' | 'prompt'>): string {
+  return `${q.subject}|${q.prompt.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+}
 
 export function createMistakeCase(params: {
   question: QuizQuestion;
@@ -31,12 +35,53 @@ export function createMistakeCase(params: {
   };
 }
 
+export function upsertMistakeCase(
+  existing: MistakeCase[],
+  params: {
+    question: QuizQuestion;
+    userAnswerSummary: string;
+    diagnosis: MistakeDiagnosis;
+    note?: string;
+    now?: Date;
+  }
+): MistakeCase[] {
+  const now = params.now ?? new Date();
+  const targetKey = normalizePromptKey(params.question);
+  const matchIdx = existing.findIndex(
+    (m) => m.question.id === params.question.id || normalizePromptKey(m.question) === targetKey
+  );
+
+  if (matchIdx === -1) {
+    return [createMistakeCase(params), ...existing];
+  }
+
+  const nextReviewAt = new Date(
+    now.getTime() + REVIEW_INTERVAL_HOURS[0] * 3600 * 1000
+  ).toISOString();
+
+  return existing.map((m, idx) =>
+    idx === matchIdx
+      ? {
+          ...m,
+          userAnswerSummary: params.userAnswerSummary,
+          diagnosis: params.diagnosis,
+          note: params.note?.trim() || m.note,
+          consecutiveCorrect: 0,
+          status: 'Đang điều trị',
+          nextReviewAt,
+        }
+      : m
+  );
+}
+
 export function recordMistakeReview(
   mistake: MistakeCase,
   passed: boolean,
   now: Date = new Date()
 ): MistakeCase {
-  const nextStreak = passed ? mistake.consecutiveCorrect + 1 : 0;
+  const nextStreak = passed
+    ? Math.min(GRADUATION_STREAK, mistake.consecutiveCorrect + 1)
+    : 0;
   const graduated = nextStreak >= GRADUATION_STREAK;
   const intervalHours =
     REVIEW_INTERVAL_HOURS[Math.min(nextStreak, REVIEW_INTERVAL_HOURS.length - 1)];

@@ -24,6 +24,7 @@ import type {
 import { preprocessDocxHtml } from '../utils/docxHelper';
 import { parseQuizText } from '../utils/quizParser';
 import { shuffleQuizQuestions } from '../utils/quizScoring';
+import { MathText } from './MathText';
 
 interface QuizDropStudioProps {
   onSaveAndStartQuiz: (pack: QuizPack, startImmediately: boolean) => void;
@@ -550,8 +551,8 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                         </button>
                       </div>
 
-                      <p className="mt-1.5 text-sm font-medium text-[var(--color-ink)]">
-                        {q.prompt}
+                      <p className="mt-1.5 text-sm font-medium text-[var(--color-ink)] break-words">
+                        <MathText text={q.prompt} />
                       </p>
 
                       {q.type === 'mcq' && q.options && (
@@ -569,8 +570,8 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                                     : 'bg-[var(--color-canvas)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
                                 }`}
                               >
-                                <span>
-                                  {opt.label}. {opt.text}
+                                <span className="min-w-0 break-words">
+                                  {opt.label}. <MathText text={opt.text} />
                                 </span>
                                 {isCorrect && <span className="shrink-0">Đáp án đúng</span>}
                               </button>
@@ -586,8 +587,8 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                               key={`${q.id}-${sub.label}-${subIdx}`}
                               className="flex items-center justify-between gap-2 rounded-lg bg-[var(--color-canvas)] px-3 py-1.5 text-xs"
                             >
-                              <span className="text-[var(--color-ink)]">
-                                {sub.label}) {sub.text}
+                              <span className="min-w-0 break-words text-[var(--color-ink)]">
+                                {sub.label}) <MathText text={sub.text} />
                               </span>
                               <button
                                 type="button"
@@ -612,8 +613,8 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                       )}
 
                       {q.explanation && (
-                        <p className="mt-2 text-xs leading-relaxed text-[var(--color-ink-muted)]">
-                          Giải thích: {q.explanation}
+                        <p className="mt-2 text-xs leading-relaxed text-[var(--color-ink-muted)] break-words">
+                          Giải thích: <MathText text={q.explanation} />
                         </p>
                       )}
                     </div>

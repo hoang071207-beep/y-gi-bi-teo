@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createMistakeCase,
   recordMistakeReview,
+  upsertMistakeCase,
   filterMistakeCases,
   getClinicStats,
   selectQuickClinicQuestions,
@@ -41,12 +42,23 @@ test('graduates mistake case after 3 consecutive passes and resets streak on fai
   item = recordMistakeReview(item, false, new Date('2026-12-23T08:00:00Z'));
   assert.equal(item.consecutiveCorrect, 0);
 
-  // 3 consecutive passes graduate
+  // 3 consecutive passes graduate & cap streak at 3
   item = recordMistakeReview(item, true);
   item = recordMistakeReview(item, true);
   item = recordMistakeReview(item, true);
   assert.equal(item.consecutiveCorrect, 3);
   assert.equal(item.status, 'Đã xuất viện');
+
+  // Upserting same prompt reopens graduated case without duplicating
+  const updated = upsertMistakeCase([item], {
+    question: { ...sampleQuestion, id: 'q-bio-reimport' },
+    userAnswerSummary: 'Chọn C',
+    diagnosis: 'Tính ẩu',
+    now: new Date('2026-12-24T08:00:00Z'),
+  });
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0].status, 'Đang điều trị');
+  assert.equal(updated[0].consecutiveCorrect, 0);
 });
 
 test('filters and computes stats for clinic cases', () => {

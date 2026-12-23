@@ -9,17 +9,36 @@ import type {
   UserAnswer,
 } from '../types/study';
 
+export type ScoringMode = 'thpt_2025' | 'uniform';
+
 const LABELS: OptionLabel[] = ['A', 'B', 'C', 'D'];
 
+const UNIT_SUFFIX_REGEX =
+  /(?:gam|mol|lít|lit|ml|nm|mm|cm|dm|km|phút|giây|độ|g|l|m|s|h|%)$/i;
+
 export function normalizeShortAnswer(value: string): string {
-  return value
+  let cleaned = value
     .trim()
     .toLowerCase()
-    .replace(/\s+/g, '')
-    .replace(/,/g, '.');
+    .replace(/[\u2212\u2013]/g, '-')
+    .replace(/\s+/g, '');
+
+  // Strip common trailing units (e.g. "8,2 gam" -> "8,2", "30%" -> "30")
+  cleaned = cleaned.replace(UNIT_SUFFIX_REGEX, '');
+
+  // Handle thousand separators like "1.000", "1,000", "1.000.000"
+  if (/^-?\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
+    return cleaned.replace(/[.,]/g, '');
+  }
+
+  return cleaned.replace(/,/g, '.');
 }
 
 export function isShortAnswerMatch(userText: string, expectedText: string): boolean {
+  const rawExpected = expectedText.trim();
+  if (!rawExpected || rawExpected.toLowerCase() === 'chưa cập nhật') {
+    return false;
+  }
   const normUser = normalizeShortAnswer(userText);
   const normExpected = normalizeShortAnswer(expectedText);
   if (!normUser || !normExpected) return false;
@@ -31,6 +50,25 @@ export function isShortAnswerMatch(userText: string, expectedText: string): bool
     return Math.abs(numUser - numExpected) <= 1e-4;
   }
   return false;
+}
+
+/**
+ * Returns the max point weight for a question under the 2025+ THPT rubric:
+ * - Toán học: MCQ 0.25, True/False 1.0, Short Answer 0.5
+ * - Hóa học & Sinh học: MCQ 0.25, True/False 1.0, Short Answer 0.25
+ * - Khác / uniform mode: 1.0
+ */
+export function getQuestionMaxPoints(
+  question: Pick<QuizQuestion, 'type' | 'subject'>,
+  scoringMode: ScoringMode = 'thpt_2025'
+): number {
+  if (scoringMode === 'uniform') return 1;
+  if (question.type === 'true_false') return 1;
+  if (question.subject === 'Khác') return 1;
+  if (question.type === 'short_answer') {
+    return question.subject === 'Toán học' ? 0.5 : 0.25;
+  }
+  return 0.25;
 }
 
 /**
@@ -51,16 +89,19 @@ export function calculateTrueFalsePoints(correctSubCount: number, totalSubItems 
 
 export function gradeQuestion(
   question: QuizQuestion,
-  answer?: UserAnswer
+  answer?: UserAnswer,
+  scoringMode: ScoringMode = 'thpt_2025'
 ): QuestionGradeResult {
+  const maxPoints = getQuestionMaxPoints(question, scoringMode);
+
   if (question.type === 'mcq') {
     const selected = answer?.type === 'mcq' ? answer.selectedOption : undefined;
     const expected = question.correctOption ?? 'A';
     const isCorrect = selected === expected;
     return {
       questionId: question.id,
-      earnedPoints: isCorrect ? 1 : 0,
-      maxPoints: 1,
+      earnedPoints: isCorrect ? maxPoints : 0,
+      maxPoints,
       isFullyCorrect: isCorrect,
       userAnswerSummary: selected ? `Chọn ${selected}` : 'Bỏ trống',
       correctAnswerSummary: `Đáp án ${expected}`,
@@ -106,8 +147,8 @@ export function gradeQuestion(
 
   return {
     questionId: question.id,
-    earnedPoints: isCorrect ? 1 : 0,
-    maxPoints: 1,
+    earnedPoints: isCorrect ? maxPoints : 0,
+    maxPoints,
     isFullyCorrect: isCorrect,
     userAnswerSummary: userText.trim() ? userText.trim() : 'Bỏ trống',
     correctAnswerSummary: expectedText,
@@ -117,7 +158,8 @@ export function gradeQuestion(
 export function gradeQuizAttempt(
   quiz: QuizPack,
   answers: Record<string, UserAnswer>,
-  elapsedSeconds: number
+  elapsedSeconds: number,
+  scoringMode: ScoringMode = 'thpt_2025'
 ): QuizAttemptResult {
   const questionResults: Record<string, QuestionGradeResult> = {};
   let totalEarned = 0;
@@ -125,7 +167,7 @@ export function gradeQuizAttempt(
   let correctCount = 0;
 
   for (const question of quiz.questions) {
-    const res = gradeQuestion(question, answers[question.id]);
+    const res = gradeQuestion(question, answers[question.id], scoringMode);
     questionResults[question.id] = res;
     totalEarned += res.earnedPoints;
     totalMax += res.maxPoints;
@@ -141,7 +183,7 @@ export function gradeQuizAttempt(
     submittedAt: new Date().toISOString(),
     elapsedSeconds,
     totalEarned: Number(totalEarned.toFixed(2)),
-    totalMax,
+    totalMax: Number(totalMax.toFixed(2)),
     scoreOutOfTen,
     correctCount,
     totalCount: quiz.questions.length,
@@ -172,20 +214,22 @@ export function shuffleQuizQuestions(
     for (const q of cloned) {
       if (q.type === 'mcq' && q.options && q.options.length > 1) {
         const correctOrigLabel = q.correctOption ?? 'A';
-        const correctOptText = q.options.find((o) => o.label === correctOrigLabel)?.text;
-        const shuffled = [...q.options];
-        for (let i = shuffled.length - 1; i > 0; i--) {
+        const tagged = q.options.map((o) => ({
+          ...o,
+          isCorrect: o.label === correctOrigLabel,
+        }));
+        for (let i = tagged.length - 1; i > 0; i--) {
           const j = Math.floor(rng() * (i + 1));
-          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+          [tagged[i], tagged[j]] = [tagged[j], tagged[i]];
         }
-        const remapped: McqOption[] = shuffled.map((opt, idx) => ({
+        const remapped: McqOption[] = tagged.map((opt, idx) => ({
           label: LABELS[idx] ?? opt.label,
           text: opt.text,
         }));
         q.options = remapped;
-        if (correctOptText !== undefined) {
-          const found = remapped.find((o) => o.text === correctOptText);
-          if (found) q.correctOption = found.label;
+        const correctIdx = tagged.findIndex((o) => o.isCorrect);
+        if (correctIdx >= 0 && remapped[correctIdx]) {
+          q.correctOption = remapped[correctIdx].label;
         }
       }
     }

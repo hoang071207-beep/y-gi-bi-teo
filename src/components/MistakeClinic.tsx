@@ -4,6 +4,7 @@ import {
   Clock,
   Flag,
   Heart,
+  Layers,
   Play,
   RotateCcw,
   Search,
@@ -23,6 +24,7 @@ import {
   GRADUATION_STREAK,
   selectQuickClinicQuestions,
 } from '../utils/clinicLogic';
+import { MathText } from './MathText';
 
 interface MistakeClinicProps {
   mistakes: MistakeCase[];
@@ -33,6 +35,7 @@ interface MistakeClinicProps {
   onStartQuickClinic: (limit: 5 | 10, subjectFilter: Subject | 'Tất cả') => void;
   onClearFlaggedQuestion: (questionId: string) => void;
   onExplainCase: (caseId: string) => Promise<void>;
+  onCreateFlashcardsFromClinic?: (cases: MistakeCase[]) => void;
 }
 
 const SUBJECT_FILTERS: Array<Subject | 'Tất cả'> = [
@@ -49,7 +52,7 @@ const STATUS_FILTERS: Array<ClinicStatus | 'Tất cả'> = [
   'Tất cả',
 ];
 
-const BEAR_IMG = '/src/assets/images/mascot_med_bear_1797948464664.jpg';
+const BEAR_IMG = '/src/assets/images/mascot_med_bear.webp';
 
 export const MistakeClinic: React.FC<MistakeClinicProps> = ({
   mistakes,
@@ -60,6 +63,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
   onStartQuickClinic,
   onClearFlaggedQuestion,
   onExplainCase,
+  onCreateFlashcardsFromClinic,
 }) => {
   const [subjectFilter, setSubjectFilter] = useState<Subject | 'Tất cả'>('Tất cả');
   const [statusFilter, setStatusFilter] = useState<ClinicStatus | 'Tất cả'>(
@@ -114,15 +118,27 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={activeCases.length === 0}
-          onClick={() => onStartReexamQuiz(activeCases)}
-          className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-rose-med)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] disabled:opacity-45 whitespace-nowrap"
-        >
-          <Play className="h-4 w-4" aria-hidden="true" />
-          <span>Tái khám tất cả ({activeCases.length} ca)</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onCreateFlashcardsFromClinic && activeCases.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onCreateFlashcardsFromClinic(activeCases)}
+              className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
+            >
+              <Layers className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
+              <span>Tạo thẻ từ {activeCases.length} ca</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={activeCases.length === 0}
+            onClick={() => onStartReexamQuiz(activeCases)}
+            className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-rose-med)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] disabled:opacity-45 whitespace-nowrap"
+          >
+            <Play className="h-4 w-4" aria-hidden="true" />
+            <span>Tái khám tất cả ({activeCases.length} ca)</span>
+          </button>
+        </div>
       </div>
 
       {/* Chế độ Khám nhanh 5–10 phút */}
@@ -260,6 +276,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
               <img
                 src={BEAR_IMG}
                 alt="Gấu bác sĩ nhỏ đang nghỉ ngơi"
+                loading="lazy"
                 referrerPolicy="no-referrer"
                 onError={() => setBearError(true)}
                 className="h-full w-full object-cover"
@@ -323,8 +340,8 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                   </button>
                 </div>
 
-                <h3 className="mt-2.5 text-base font-semibold leading-relaxed text-[var(--color-ink)]">
-                  {item.question.prompt}
+                <h3 className="mt-2.5 text-base font-semibold leading-relaxed text-[var(--color-ink)] break-words">
+                  <MathText text={item.question.prompt} />
                 </h3>
 
                 <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--color-border-warm)] pt-3 text-sm sm:grid-cols-2">
@@ -340,8 +357,8 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                     <p className="text-xs font-medium text-[var(--color-ink-muted)]">
                       Kiến thức chuẩn
                     </p>
-                    <p className="mt-0.5 font-medium text-[var(--color-sage-med)]">
-                      {correctText}
+                    <p className="mt-0.5 font-medium text-[var(--color-sage-med)] break-words">
+                      <MathText text={correctText ?? ''} />
                     </p>
                   </div>
                 </div>
@@ -355,9 +372,9 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                       </p>
                     )}
                     {item.question.explanation && (
-                      <p className={item.note ? 'mt-1' : ''}>
+                      <p className={`${item.note ? 'mt-1' : ''} break-words`}>
                         <span className="font-semibold">Giải thích: </span>
-                        {item.question.explanation}
+                        <MathText text={item.question.explanation} />
                       </p>
                     )}
                   </div>

@@ -25,7 +25,7 @@ import type {
 } from '../types/study';
 import { getDaysSince, shouldShowBackupReminder } from '../utils/backupReminder';
 import { getClinicStats } from '../utils/clinicLogic';
-import { computeWeaknessAnalytics } from '../utils/weaknessAnalytics';
+import { computeB00Estimate, computeWeaknessAnalytics } from '../utils/weaknessAnalytics';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface OverviewDashboardProps {
@@ -49,8 +49,8 @@ interface OverviewDashboardProps {
   onOpenSettings: () => void;
 }
 
-const HERO_IMG = '/src/assets/images/hero_warm_study_desk_1797948465007.jpg';
-const BEAR_IMG = '/src/assets/images/mascot_med_bear_1797948464664.jpg';
+const HERO_IMG = '/src/assets/images/hero_warm_study_desk.webp';
+const BEAR_IMG = '/src/assets/images/mascot_med_bear.webp';
 
 const SHIFT_PRESETS = [25, 45, 50];
 
@@ -108,20 +108,20 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   useEffect(() => {
     if (!isRunning) return;
     const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setIsRunning(false);
-          onRecordShiftComplete(shiftMinutes);
-          setShiftBanner(
-            `Hoàn thành ca trực ${shiftMinutes} phút! Nhớ uống một ngụm nước ấm và thư giãn mắt 5 phút nhé.`
-          );
-          return shiftMinutes * 60;
-        }
-        return prev - 1;
-      });
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isRunning, shiftMinutes, onRecordShiftComplete]);
+  }, [isRunning]);
+
+  useEffect(() => {
+    if (!isRunning || secondsLeft > 0) return;
+    setIsRunning(false);
+    onRecordShiftComplete(shiftMinutes);
+    setShiftBanner(
+      `Hoàn thành ca trực ${shiftMinutes} phút! Nhớ uống một ngụm nước ấm và thư giãn mắt 5 phút nhé.`
+    );
+    setSecondsLeft(shiftMinutes * 60);
+  }, [isRunning, secondsLeft, shiftMinutes, onRecordShiftComplete]);
 
   const handleSelectPreset = (mins: number) => {
     setIsRunning(false);
@@ -170,6 +170,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const weaknessReport = useMemo(
     () => computeWeaknessAnalytics(scoreHistory, mistakes),
     [scoreHistory, mistakes]
+  );
+  const b00Estimate = useMemo(
+    () => computeB00Estimate(scoreHistory, profile.targetScore),
+    [scoreHistory, profile.targetScore]
   );
   const showBackupReminder = shouldShowBackupReminder(backupMeta);
   const daysSinceBackup = getDaysSince(
@@ -605,6 +609,55 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             )}
           </div>
         )}
+
+        {/* Ước tính tổng điểm Khối B00 (thang 30) */}
+        <div className="mt-4 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--color-ink-muted)]">
+                Ước tính tổng điểm Khối B00 (Thang 30)
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--color-ink-muted)]">
+                Tính theo bài thi gần nhất của từng môn Toán · Hóa · Sinh
+              </p>
+            </div>
+            <div className="text-right tabular-nums">
+              <span className="font-mono text-lg font-semibold text-[var(--color-ink)]">
+                {b00Estimate.estimatedTotal !== null ? b00Estimate.estimatedTotal : '—'}
+              </span>
+              <span className="text-xs text-[var(--color-ink-muted)]"> / 30đ</span>
+              {b00Estimate.gapToTarget !== null && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    b00Estimate.gapToTarget <= 0
+                      ? 'text-[var(--color-sage-med)]'
+                      : 'text-[var(--color-rose-med)]'
+                  }`}
+                >
+                  {b00Estimate.gapToTarget <= 0
+                    ? `Vượt mục tiêu ${Math.abs(b00Estimate.gapToTarget)}đ`
+                    : `Còn cách mục tiêu (${b00Estimate.targetScore}đ) ${b00Estimate.gapToTarget}đ`}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            {b00Estimate.subjects.map((item) => (
+              <div
+                key={item.subject}
+                className="rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-center"
+              >
+                <p className="text-[11px] font-medium text-[var(--color-ink-muted)]">
+                  {item.subject.replace(' học', '')}
+                </p>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-[var(--color-ink)] tabular-nums">
+                  {item.latestScore !== null ? `${item.latestScore}` : '—'}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
       </section>
 
       {/* Main Workspace: Left (Quiz Library + Shift Timer) & Right (Encouragement Medicine Box) */}
@@ -777,6 +830,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   <img
                     src={BEAR_IMG}
                     alt="Gấu bác sĩ nhỏ mặc áo blouse trắng cầm tách trà ấm"
+                    loading="lazy"
                     referrerPolicy="no-referrer"
                     onError={() => setBearImgFailed(true)}
                     className="h-full w-full object-cover"

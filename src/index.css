@@ -63,6 +63,17 @@ html.dark {
   font-variant-numeric: tabular-nums;
 }
 
+.katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 0.25rem;
+}
+
+.katex {
+  max-width: 100%;
+}
+
 @media (max-width: 639px) {
   input, select, textarea {
     font-size: 16px;

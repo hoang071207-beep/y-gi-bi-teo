@@ -32,14 +32,15 @@ import type {
   ThemeMode,
 } from './types/study';
 import {
-  createMistakeCase,
   recordMistakeReview,
   selectQuickClinicQuestions,
+  upsertMistakeCase,
 } from './utils/clinicLogic';
 import {
   getCachedAiExplanation,
   setCachedAiExplanation,
 } from './utils/aiExplainCache';
+import { mergeSeedItemsById } from './utils/seedMerge';
 import { APP_VERSION } from './version';
 
 const STORAGE_KEYS = {
@@ -52,6 +53,7 @@ const STORAGE_KEYS = {
   flagged: 'tramony_flagged_v1',
   theme: 'tramony_theme_v1',
   backupMeta: 'tramony_backup_meta_v1',
+  seenSeedIds: 'tramony_seen_seed_ids_v1',
 };
 
 function safeSetStorage(key: string, value: string): boolean {
@@ -151,6 +153,53 @@ export default function App() {
   const [activeQuiz, setActiveQuiz] = useState<QuizPack | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [availableVersion, setAvailableVersion] = useState<string | null>(null);
+
+  // Merge newly added seed items by ID on app update without overwriting user data
+  useEffect(() => {
+    const seenIds = loadFromStorage<string[]>(STORAGE_KEYS.seenSeedIds, []);
+    const quizMerge = mergeSeedItemsById(quizzes, SEED_QUIZZES, seenIds);
+    const noteMerge = mergeSeedItemsById(notes, SEED_NOTES, quizMerge.nextSeenSeedIds);
+    const cardMerge = mergeSeedItemsById(
+      flashcards,
+      SEED_FLASHCARDS,
+      noteMerge.nextSeenSeedIds
+    );
+    if (quizMerge.addedCount > 0) setQuizzes(quizMerge.items);
+    if (noteMerge.addedCount > 0) setNotes(noteMerge.items);
+    if (cardMerge.addedCount > 0) setFlashcards(cardMerge.items);
+    if (cardMerge.nextSeenSeedIds.length !== seenIds.length) {
+      safeSetStorage(
+        STORAGE_KEYS.seenSeedIds,
+        JSON.stringify(cardMerge.nextSeenSeedIds)
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Check /version.json for new deployments
+  useEffect(() => {
+    let cancelled = false;
+    const checkVersion = async () => {
+      try {
+        const res = await fetch('/version.json', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { version?: string };
+        if (!cancelled && data.version && data.version !== APP_VERSION) {
+          setAvailableVersion(data.version);
+        }
+      } catch {
+        // Ignore offline errors
+      }
+    };
+    void checkVersion();
+    const onFocus = () => void checkVersion();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
 
   useEffect(() => {
     safeSetStorage(STORAGE_KEYS.profile, JSON.stringify(profile));
@@ -299,13 +348,7 @@ export default function App() {
     diagnosis: MistakeDiagnosis;
     note: string;
   }) => {
-    setMistakes((prev) => {
-      if (prev.some((m) => m.question.id === params.question.id)) {
-        return prev;
-      }
-      const nextCase = createMistakeCase(params);
-      return [nextCase, ...prev];
-    });
+    setMistakes((prev) => upsertMistakeCase(prev, params));
     showToast('Đã lưu câu hỏi vào Bệnh án lỗi sai.');
   };
 
@@ -552,6 +595,54 @@ export default function App() {
     setFlashcards((prev) => prev.filter((c) => c.id !== id));
   };
 
+  const handleCreateFlashcardsFromClinic = (cases: MistakeCase[]) => {
+    if (cases.length === 0) return;
+    const existingFronts = new Set(
+      flashcards.map((c) => c.front.trim().toLowerCase().replace(/\s+/g, ' '))
+    );
+    const nowIso = new Date().toISOString();
+    const baseTs = Date.now();
+    const newCards: FlashcardItem[] = [];
+
+    cases.forEach((item, idx) => {
+      const q = item.question;
+      const frontKey = q.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (existingFronts.has(frontKey)) return;
+      existingFronts.add(frontKey);
+
+      let back = '';
+      if (q.type === 'mcq') {
+        const rightOpt = q.options?.find((o) => o.label === q.correctOption);
+        back = `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`;
+      } else if (q.type === 'true_false') {
+        back =
+          q.subItems
+            ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
+            .join(' · ') ?? '';
+      } else {
+        back = `Đáp số: ${q.correctAnswerText ?? ''}`;
+      }
+      if (item.note) back += ` · Mẹo: ${item.note}`;
+      else if (q.explanation) back += ` — ${q.explanation}`;
+
+      newCards.push({
+        id: `fc-clinic-${baseTs}-${idx}`,
+        subject: q.subject,
+        front: q.prompt,
+        back,
+        mastered: false,
+        createdAt: nowIso,
+      });
+    });
+
+    if (newCards.length === 0) {
+      showToast('Các ca đang điều trị đều đã có thẻ ghi nhớ rồi.');
+      return;
+    }
+    setFlashcards((prev) => [...newCards, ...prev]);
+    showToast(`Đã tạo ${newCards.length} thẻ ghi nhớ từ Bệnh án lỗi sai.`);
+  };
+
   const handleRecordShiftComplete = useCallback((minutes: number) => {
     setProfile((prev) => ({
       ...prev,
@@ -641,6 +732,35 @@ export default function App() {
         onOpenSettings={() => setIsSettingsOpen(true)}
       />
 
+      {availableVersion && (
+        <div
+          role="status"
+          className="mx-auto mt-3 max-w-[1200px] px-4 sm:px-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-rose-med)]/30 bg-[var(--color-rose-tint)] px-4 py-2 text-xs text-[var(--color-ink)]">
+            <span>
+              Đã có phiên bản mới (<strong>v{availableVersion}</strong>) — dữ liệu học tập của bạn vẫn được giữ nguyên.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="rounded-lg bg-[var(--color-rose-med)] px-3 py-1 font-semibold text-white hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
+              >
+                Tải lại ngay
+              </button>
+              <button
+                type="button"
+                onClick={() => setAvailableVersion(null)}
+                className="px-2 py-1 text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+              >
+                Để sau
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {toastMsg && (
         <div
           role="status"
@@ -707,6 +827,7 @@ export default function App() {
             onStartQuickClinic={handleStartQuickClinic}
             onClearFlaggedQuestion={handleClearFlaggedQuestion}
             onExplainCase={handleExplainClinicCase}
+            onCreateFlashcardsFromClinic={handleCreateFlashcardsFromClinic}
           />
         )}
 

@@ -16,16 +16,20 @@ test('calculates 2025 THPT True/False partial credit rubric accurately', () => {
   assert.equal(calculateTrueFalsePoints(4, 4), 1.0);
 });
 
-test('normalizes Vietnamese decimal commas in short answers', () => {
+test('normalizes Vietnamese decimal commas, units, thousand separators, and rejects placeholder', () => {
   assert.equal(isShortAnswerMatch('8,2', '8.2'), true);
   assert.equal(isShortAnswerMatch(' 24,50 ', '24.5'), true);
+  assert.equal(isShortAnswerMatch('8,2 gam', '8,2'), true);
+  assert.equal(isShortAnswerMatch('1.000', '1000'), true);
+  assert.equal(isShortAnswerMatch('−12,5', '-12.5'), true);
   assert.equal(isShortAnswerMatch('9,1', '8,2'), false);
+  assert.equal(isShortAnswerMatch('Chưa cập nhật', 'Chưa cập nhật'), false);
 });
 
-test('grades mixed MCQ, True/False, and Short Answer quiz accurately', () => {
+test('grades mixed MCQ, True/False, and Short Answer quiz accurately under 2025 THPT weights', () => {
   const quiz: QuizPack = {
     id: 'test-quiz',
-    title: 'Đề tổng hợp',
+    title: 'Đề tổng hợp Sinh',
     subject: 'Sinh học',
     durationMinutes: 15,
     createdAt: '2026-12-22T00:00:00Z',
@@ -64,20 +68,60 @@ test('grades mixed MCQ, True/False, and Short Answer quiz accurately', () => {
     ],
   };
 
+  // Sinh học: MCQ = 0.25, TF = 1.0 (3/4 -> 0.5), Short = 0.25 => totalEarned = 1.0 / 1.5
   const result = gradeQuizAttempt(
     quiz,
     {
       q1: { type: 'mcq', selectedOption: 'B' },
-      q2: { type: 'true_false', selections: { a: true, b: false, c: true, d: true } }, // 3/4 -> 0.5
+      q2: { type: 'true_false', selections: { a: true, b: false, c: true, d: true } },
       q3: { type: 'short_answer', text: '12.5' },
     },
     120
   );
 
-  assert.equal(result.totalEarned, 2.5);
-  assert.equal(result.totalMax, 3);
+  assert.equal(result.totalEarned, 1);
+  assert.equal(result.totalMax, 1.5);
   assert.equal(result.correctCount, 2);
-  assert.equal(result.scoreOutOfTen, 8.33);
+  assert.equal(result.scoreOutOfTen, 6.67);
+
+  // Uniform mode keeps 1 point per question
+  const uniformResult = gradeQuizAttempt(
+    quiz,
+    {
+      q1: { type: 'mcq', selectedOption: 'B' },
+      q2: { type: 'true_false', selections: { a: true, b: false, c: true, d: true } },
+      q3: { type: 'short_answer', text: '12.5' },
+    },
+    120,
+    'uniform'
+  );
+  assert.equal(uniformResult.totalEarned, 2.5);
+  assert.equal(uniformResult.totalMax, 3);
+  assert.equal(uniformResult.scoreOutOfTen, 8.33);
+});
+
+test('applies 0.5 weight to Toán học short answer questions', () => {
+  const mathQuiz: QuizPack = {
+    id: 'math-quiz',
+    title: 'Đề Toán',
+    subject: 'Toán học',
+    durationMinutes: 15,
+    createdAt: '2026-12-22T00:00:00Z',
+    sourceType: 'sample',
+    questions: [
+      {
+        id: 'm1',
+        type: 'short_answer',
+        subject: 'Toán học',
+        prompt: 'Tìm x',
+        correctAnswerText: '5',
+      },
+    ],
+  };
+  const res = gradeQuizAttempt(mathQuiz, { m1: { type: 'short_answer', text: '5' } }, 30);
+  assert.equal(res.totalEarned, 0.5);
+  assert.equal(res.totalMax, 0.5);
+  assert.equal(res.scoreOutOfTen, 10);
 });
 
 test('shuffles MCQ options while preserving the right answer label mapping', () => {

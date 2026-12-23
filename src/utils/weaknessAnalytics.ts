@@ -218,3 +218,66 @@ export function computeWeaknessAnalytics(
     totalTrackedQuestions,
   };
 }
+
+export interface B00SubjectScore {
+  subject: 'Toán học' | 'Hóa học' | 'Sinh học';
+  latestScore: number | null;
+  bestScore: number | null;
+}
+
+export interface B00EstimateSummary {
+  subjects: B00SubjectScore[];
+  estimatedTotal: number | null;
+  subjectsCovered: number;
+  targetScore: number;
+  gapToTarget: number | null;
+}
+
+export function computeB00Estimate(
+  scoreHistory: ScoreHistoryEntry[],
+  targetScore: number
+): B00EstimateSummary {
+  const coreSubjects: Array<'Toán học' | 'Hóa học' | 'Sinh học'> = [
+    'Toán học',
+    'Hóa học',
+    'Sinh học',
+  ];
+
+  const subjects: B00SubjectScore[] = coreSubjects.map((subj) => {
+    const entries = scoreHistory.filter(
+      (e) => e.subject === subj && !e.quizId.startsWith('clinic-reexam-')
+    );
+    if (entries.length === 0) {
+      return { subject: subj, latestScore: null, bestScore: null };
+    }
+    const sorted = [...entries].sort(
+      (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+    );
+    const latestScore = sorted[0].scoreOutOfTen;
+    const bestScore = Math.max(...entries.map((e) => e.scoreOutOfTen));
+    return {
+      subject: subj,
+      latestScore: Number(latestScore.toFixed(2)),
+      bestScore: Number(bestScore.toFixed(2)),
+    };
+  });
+
+  const covered = subjects.filter((s) => s.latestScore !== null);
+  const estimatedTotal =
+    covered.length > 0
+      ? Number(covered.reduce((sum, s) => sum + (s.latestScore ?? 0), 0).toFixed(2))
+      : null;
+
+  const gapToTarget =
+    covered.length === 3 && estimatedTotal !== null
+      ? Number((targetScore - estimatedTotal).toFixed(2))
+      : null;
+
+  return {
+    subjects,
+    estimatedTotal,
+    subjectsCovered: covered.length,
+    targetScore,
+    gapToTarget,
+  };
+}

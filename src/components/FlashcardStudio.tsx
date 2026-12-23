@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { FlashcardItem, QuizPack, Subject } from '../types/study';
 import { parseBulkFlashcards } from '../utils/flashcardParser';
+import { MathText } from './MathText';
 
 interface FlashcardStudioProps {
   flashcards: FlashcardItem[];
@@ -417,7 +418,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                 {isFlipped ? 'Đáp án & Mẹo ghi nhớ' : 'Câu hỏi / Khái niệm (Bấm để lật thẻ)'}
               </p>
               <p className="mt-3 max-w-xl w-full break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
-                {isFlipped ? currentCard.back : currentCard.front}
+                <MathText text={isFlipped ? currentCard.back : currentCard.front} />
               </p>
             </button>
 
