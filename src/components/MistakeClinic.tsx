@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCircle2,
   Clock,
@@ -25,6 +26,7 @@ import {
   selectQuickClinicQuestions,
 } from '../utils/clinicLogic';
 import { MathText } from './MathText';
+import { EASE_SMOOTH, SPRING_SNAPPY } from './MotionPrimitives';
 
 interface MistakeClinicProps {
   mistakes: MistakeCase[];
@@ -296,6 +298,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
+          <AnimatePresence mode="popLayout" initial={false}>
           {filtered.map((item) => {
             const isGraduated = item.status === 'Đã xuất viện';
             const correctText =
@@ -312,23 +315,56 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                   : item.question.correctAnswerText;
 
             return (
-              <article
+              <motion.article
                 key={item.id}
-                className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6"
+                layout
+                initial={{ opacity: 0, y: 12, scale: 0.99 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.18 } }}
+                transition={{ duration: 0.25, ease: EASE_SMOOTH }}
+                className="relative overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <p className="text-xs font-medium text-[var(--color-ink-muted)] tabular-nums">
-                    {item.question.subject} · {item.diagnosis} ·{' '}
-                    <span
-                      className={
-                        isGraduated
-                          ? 'font-semibold text-[var(--color-sage-med)]'
-                          : 'font-semibold text-[var(--color-rose-med)]'
-                      }
-                    >
-                      {item.status} ({item.consecutiveCorrect}/{GRADUATION_STREAK})
-                    </span>
-                  </p>
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)] tabular-nums">
+                      <span>{item.question.subject} · {item.diagnosis} ·</span>
+                      {isGraduated ? (
+                        <motion.span
+                          key={`stamp-${item.id}`}
+                          initial={{ scale: 1.55, rotate: -14, opacity: 0 }}
+                          animate={{ scale: 1, rotate: -3, opacity: 1 }}
+                          transition={SPRING_SNAPPY}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--color-sage-med)]/45 bg-[var(--color-sage-tint)] px-2 py-0.5 text-[11px] font-bold tracking-wide text-[var(--color-sage-med)] uppercase"
+                        >
+                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Đã xuất viện ({item.consecutiveCorrect}/{GRADUATION_STREAK})</span>
+                        </motion.span>
+                      ) : (
+                        <span className="font-semibold text-[var(--color-rose-med)]">
+                          {item.status} ({item.consecutiveCorrect}/{GRADUATION_STREAK})
+                        </span>
+                      )}
+                    </div>
+                    {/* 3-segment recovery progress bar */}
+                    <div className="flex items-center gap-1" aria-hidden="true">
+                      {[0, 1, 2].map((step) => (
+                        <motion.span
+                          key={step}
+                          initial={false}
+                          animate={{
+                            scaleX: step < item.consecutiveCorrect ? 1 : 0.92,
+                            opacity: step < item.consecutiveCorrect ? 1 : 0.35,
+                          }}
+                          transition={SPRING_SNAPPY}
+                          className={`h-1.5 w-7 rounded-full ${
+                            step < item.consecutiveCorrect
+                              ? 'bg-[var(--color-sage-med)]'
+                              : 'bg-[var(--color-border-warm)]'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
 
                   <button
                     type="button"
@@ -437,9 +473,10 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                     {explainErr[item.id]}
                   </p>
                 )}
-              </article>
+              </motion.article>
             );
           })}
+          </AnimatePresence>
         </div>
       )}
     </div>

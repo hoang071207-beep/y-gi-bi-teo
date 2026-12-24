@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronDown,
   ChevronUp,
@@ -30,7 +30,37 @@ import {
   parseYouTubeUrl,
 } from '../utils/mediaLinks';
 import { RainAudioEngine } from '../utils/rainAudio';
-import { SPRING_SNAPPY } from './MotionPrimitives';
+import { computeTrackSlideDirection } from '../utils/quizSession';
+import {
+  SPRING_ISLAND,
+  SPRING_ISLAND_BOUNCE,
+  SPRING_SNAPPY,
+} from './MotionPrimitives';
+
+const TRACK_TITLE_VARIANTS = {
+  enter: (dir: 1 | -1) => ({
+    x: dir * 20,
+    opacity: 0,
+  }),
+  center: {
+    x: 0,
+    opacity: 1,
+  },
+  exit: (dir: 1 | -1) => ({
+    x: dir * -20,
+    opacity: 0,
+  }),
+};
+
+const TRACK_TITLE_TRANSITION = {
+  x: { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const },
+  opacity: { duration: 0.16, ease: 'easeOut' as const },
+};
+
+const ISLAND_MORPH_TRANSITION = {
+  duration: 0.26,
+  ease: [0.22, 1, 0.36, 1] as const,
+};
 
 function normalizeSearch(input: string): string {
   return input
@@ -244,6 +274,13 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   const [ytSearchQuery, setYtSearchQuery] = useState('');
   const [ytSearchResults, setYtSearchResults] = useState<YouTubeHistoryItem[]>([]);
   const [isSearchingYt, setIsSearchingYt] = useState(false);
+  const [trackDir, setTrackDir] = useState<1 | -1>(1);
+  const [trackChangeTick, setTrackChangeTick] = useState(0);
+
+  const triggerTrackSlide = useCallback((dir: 1 | -1) => {
+    setTrackDir(dir);
+    setTrackChangeTick((t) => t + 1);
+  }, []);
 
   const isIOS = useMemo(() => isIOSDevice(), []);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -729,9 +766,21 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     }));
   }, []);
 
-  const handleSelectChannel = (channelId: string) => {
-    const next = CHILL_CHANNELS.find((c) => c.id === channelId);
+  const handleSelectChannel = (channelId: string, explicitDir?: 1 | -1) => {
+    const nextIdx = CHILL_CHANNELS.findIndex((c) => c.id === channelId);
+    const next = nextIdx >= 0 ? CHILL_CHANNELS[nextIdx] : null;
     if (!next) return;
+    const prevIdx = CHILL_CHANNELS.findIndex((c) => c.id === state.channelId);
+    const wasPlaying = isPlaying;
+    if (next.id !== state.channelId || explicitDir) {
+      triggerTrackSlide(
+        computeTrackSlideDirection({
+          prevIndex: prevIdx >= 0 ? prevIdx : 0,
+          nextIndex: nextIdx,
+          explicitDir,
+        })
+      );
+    }
     setMediaError(null);
     setAutoplayBlocked(false);
     setManuallyStopped(false);
@@ -743,18 +792,64 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     if (next.kind !== 'youtube' && !(next.kind === 'spotify' && state.spotifyResolved?.youtubeVideoId)) {
       pauseYouTube();
     }
-    setIsPlaying(false);
     setState((prev) => ({ ...prev, channelId }));
+
+    if (!wasPlaying) {
+      setIsPlaying(false);
+      return;
+    }
+
+    // Continue playback seamlessly when switching channels while music is playing
+    if (next.kind === 'audio' && next.audioUrl) {
+      void startAudio(next.audioUrl);
+      return;
+    }
+    if (next.kind === 'rain') {
+      if (!rainRef.current) rainRef.current = new RainAudioEngine();
+      void rainRef.current
+        .start(state.volume)
+        .then(() => setIsPlaying(true))
+        .catch(() => {
+          setIsPlaying(false);
+          setAutoplayBlocked(true);
+        });
+      return;
+    }
+    if (next.kind === 'youtube') {
+      const customParsed = state.customYouTubeUrl.trim()
+        ? parseYouTubeUrl(state.customYouTubeUrl)
+        : null;
+      if (customParsed?.ok) {
+        ensureAndPlayYouTube({ type: customParsed.type, id: customParsed.id });
+        return;
+      }
+      if (next.youtubeId?.trim()) {
+        ensureAndPlayYouTube({
+          type: next.youtubeType ?? 'video',
+          id: next.youtubeId.trim(),
+        });
+        return;
+      }
+    }
+    if (next.kind === 'spotify') {
+      const videoId = activeSpotifyTrack?.youtubeVideoId || state.spotifyResolved?.youtubeVideoId;
+      if (videoId) {
+        ensureAndPlayYouTube({ type: 'video', id: videoId });
+        return;
+      }
+    }
+    setIsPlaying(false);
   };
 
   const handleCycleChannel = (dir: -1 | 1) => {
     const idx = CHILL_CHANNELS.findIndex((c) => c.id === state.channelId);
     const nextIdx = (idx + dir + CHILL_CHANNELS.length) % CHILL_CHANNELS.length;
-    handleSelectChannel(CHILL_CHANNELS[nextIdx].id);
+    handleSelectChannel(CHILL_CHANNELS[nextIdx].id, dir);
   };
 
   const selectSpotifyQueueItem = useCallback(
-    (item: SpotifyResolvedInfo) => {
+    (item: SpotifyResolvedInfo, explicitDir?: 1 | -1) => {
+      if (explicitDir) triggerTrackSlide(explicitDir);
       setMediaError(null);
       setSpotifyDraft(item.shareUrl);
       setState((prev) => ({
@@ -769,7 +864,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         pauseYouTube();
       }
     },
-    [ensureAndPlayYouTube, pauseYouTube]
+    [ensureAndPlayYouTube, pauseYouTube, triggerTrackSlide]
   );
 
   const cycleSpotifyQueue = (dir: -1 | 1): boolean => {
@@ -780,12 +875,12 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     const curIdx = state.spotifyQueue.findIndex((item) => item.shareUrl === currentUrl);
     const baseIdx = curIdx >= 0 ? curIdx : 0;
     const nextIdx = (baseIdx + dir + state.spotifyQueue.length) % state.spotifyQueue.length;
-    selectSpotifyQueueItem(state.spotifyQueue[nextIdx]);
+    selectSpotifyQueueItem(state.spotifyQueue[nextIdx], dir);
     return true;
   };
 
   const playSpotifyTrackAt = useCallback(
-    async (index: number) => {
+    async (index: number, explicitDir?: 1 | -1) => {
       const current = state.spotifyResolved;
       const tracks = current?.tracks ?? [];
       if (!current || tracks.length === 0) return;
@@ -793,6 +888,13 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       const target = tracks[safeIdx];
       if (!target) return;
 
+      triggerTrackSlide(
+        computeTrackSlideDirection({
+          prevIndex: spotifyTrackIdx,
+          nextIndex: safeIdx,
+          explicitDir,
+        })
+      );
       setMediaError(null);
       setState((prev) => ({
         ...prev,
@@ -849,26 +951,27 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         setIsResolvingSpotify(false);
       }
     },
-    [ensureAndPlayYouTube, state.spotifyResolved]
+    [ensureAndPlayYouTube, spotifyTrackIdx, state.spotifyResolved, triggerTrackSlide]
   );
 
   // Auto-advance to next track when current Spotify playlist track finishes
   useEffect(() => {
     onVideoEndedRef.current = () => {
       if (currentChannel.kind === 'spotify' && spotifyTracks.length > 1) {
-        void playSpotifyTrackAt(spotifyTrackIdx + 1);
+        void playSpotifyTrackAt(spotifyTrackIdx + 1, 1);
       }
     };
   }, [currentChannel.kind, playSpotifyTrackAt, spotifyTrackIdx, spotifyTracks.length]);
 
   const handlePrevTrack = () => {
     if (currentChannel.kind === 'spotify' && spotifyTracks.length > 1) {
-      void playSpotifyTrackAt(spotifyTrackIdx - 1);
+      void playSpotifyTrackAt(spotifyTrackIdx - 1, -1);
       return;
     }
     if (cycleSpotifyQueue(-1)) return;
     if (activeYouTubeMedia?.type === 'playlist' && ytPlayerRef.current && ytReadyRef.current) {
       try {
+        triggerTrackSlide(-1);
         ytPlayerRef.current.previousVideo?.();
         return;
       } catch {
@@ -880,12 +983,13 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
 
   const handleNextTrack = () => {
     if (currentChannel.kind === 'spotify' && spotifyTracks.length > 1) {
-      void playSpotifyTrackAt(spotifyTrackIdx + 1);
+      void playSpotifyTrackAt(spotifyTrackIdx + 1, 1);
       return;
     }
     if (cycleSpotifyQueue(1)) return;
     if (activeYouTubeMedia?.type === 'playlist' && ytPlayerRef.current && ytReadyRef.current) {
       try {
+        triggerTrackSlide(1);
         ytPlayerRef.current.nextVideo?.();
         return;
       } catch {
@@ -920,6 +1024,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
 
   const handlePlayYouTubeItem = (item: YouTubeHistoryItem) => {
     const normalizedUrl = `https://www.youtube.com/watch?v=${item.videoId}`;
+    triggerTrackSlide(1);
     setYtDraft(normalizedUrl);
     setYtInputError(null);
     setMediaError(null);
@@ -1110,11 +1215,19 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
           }
         }}
       />
-      {/* Single persistent shell so YouTube & Spotify iframes NEVER unmount or go black on mode switch */}
-      <div
+      {/* Single persistent Dynamic Island shell — pure GPU layout morph, zero overshoot, locked 60fps */}
+      <motion.div
+        layout
+        transition={{ layout: ISLAND_MORPH_TRANSITION }}
+        style={{
+          borderRadius: isPillMode ? 28 : 16,
+          originX: 1,
+          originY: 1,
+          willChange: 'transform',
+        }}
         className={
           isPillMode
-            ? `flex items-center gap-1 rounded-full border bg-[var(--color-surface)]/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md transition-all duration-300 ${
+            ? `relative flex flex-col border bg-[var(--color-surface)] px-2.5 py-1.5 shadow-lg transition-colors duration-200 ${
                 isPlaying
                   ? 'animate-pill-glow border-[var(--color-rose-med)]/55'
                   : useSpotifyEmbed
@@ -1123,21 +1236,29 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
               }`
             : isMiniMode
               ? isCompactVideoBox
-                ? 'w-[216px] rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)]/95 p-2 shadow-xl backdrop-blur-sm'
-                : 'w-[304px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)]/95 p-2.5 shadow-xl backdrop-blur-sm'
-              : 'max-h-[84vh] w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-4 shadow-2xl sm:w-[370px]'
+                ? 'relative flex flex-col w-[216px] border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-2 shadow-xl'
+                : 'relative flex flex-col w-[304px] max-w-[calc(100vw-2rem)] border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-2.5 shadow-xl'
+              : 'relative flex flex-col w-[calc(100vw-2rem)] border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-4 shadow-2xl sm:w-[370px]'
         }
       >
-        {/* 1. Mode-specific Header / Pill Controls */}
+        {/* 1. Mode-specific Header / Pill Controls (no popLayout exit overlap so shrink starts immediately) */}
         {isPillMode ? (
-          <>
-            {currentChannel.kind === 'spotify' && (
+          <motion.div
+            key="chill-header-pill"
+            layout="position"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            className="flex items-center gap-1"
+          >
+            {!useSpotifyEmbed && (
               <motion.button
                 type="button"
-                whileTap={{ scale: 0.88 }}
-                transition={SPRING_SNAPPY}
+                whileHover={{ scale: 1.12 }}
+                whileTap={{ scale: 0.84, x: -3 }}
+                transition={SPRING_ISLAND_BOUNCE}
                 onClick={handlePrevTrack}
-                aria-label="Lùi bài Spotify"
+                aria-label="Lùi bài hoặc kênh trước"
                 title="Lùi bài"
                 className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
               >
@@ -1148,8 +1269,9 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
             {useSpotifyEmbed ? (
               <motion.button
                 type="button"
-                whileTap={{ scale: 0.9 }}
-                transition={SPRING_SNAPPY}
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.86 }}
+                transition={SPRING_ISLAND_BOUNCE}
                 onClick={() => setViewMode('mini')}
                 aria-label="Mở thanh mini Spotify 1 dòng"
                 title="Mở thanh mini Spotify 1 dòng"
@@ -1160,27 +1282,49 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
             ) : (
               <motion.button
                 type="button"
-                whileTap={{ scale: 0.9 }}
-                transition={SPRING_SNAPPY}
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.86 }}
+                transition={SPRING_ISLAND_BOUNCE}
                 onClick={() => (isPlaying ? stopAllPlayback(true) : void startCurrentChannel())}
                 aria-label={isPlaying ? 'Tạm dừng nhạc' : 'Phát nhạc Góc chill'}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--color-rose-med)] text-white hover:bg-[var(--color-rose-med-hover)]"
               >
-                {isPlaying ? (
-                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <Play className="h-3.5 w-3.5 translate-x-0.5" aria-hidden="true" />
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {isPlaying ? (
+                    <motion.span
+                      key="pill-pause"
+                      initial={{ scale: 0.55, opacity: 0, rotate: -25 }}
+                      animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                      exit={{ scale: 0.55, opacity: 0, rotate: 25 }}
+                      transition={SPRING_ISLAND_BOUNCE}
+                      className="inline-flex"
+                    >
+                      <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                    </motion.span>
+                  ) : (
+                    <motion.span
+                      key="pill-play"
+                      initial={{ scale: 0.55, opacity: 0, rotate: 25 }}
+                      animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                      exit={{ scale: 0.55, opacity: 0, rotate: -25 }}
+                      transition={SPRING_ISLAND_BOUNCE}
+                      className="inline-flex"
+                    >
+                      <Play className="h-3.5 w-3.5 translate-x-0.5" aria-hidden="true" />
+                    </motion.span>
+                  )}
+                </AnimatePresence>
               </motion.button>
             )}
 
-            {currentChannel.kind === 'spotify' && (
+            {!useSpotifyEmbed && (
               <motion.button
                 type="button"
-                whileTap={{ scale: 0.88 }}
-                transition={SPRING_SNAPPY}
+                whileHover={{ scale: 1.12 }}
+                whileTap={{ scale: 0.84, x: 3 }}
+                transition={SPRING_ISLAND_BOUNCE}
                 onClick={handleNextTrack}
-                aria-label="Chuyển bài Spotify tiếp theo"
+                aria-label="Chuyển bài hoặc kênh tiếp theo"
                 title="Chuyển bài tiếp theo"
                 className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
               >
@@ -1197,7 +1341,14 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
               className="flex items-center gap-1.5 px-1 text-left"
             >
               {isPlaying ? (
-                <span className="inline-flex items-center gap-1.5" aria-hidden="true">
+                <motion.span
+                  key={`pill-wave-${trackChangeTick}`}
+                  initial={trackChangeTick > 0 ? { scale: 0.72, y: 2 } : false}
+                  animate={{ scale: 1, y: 0 }}
+                  transition={SPRING_ISLAND_BOUNCE}
+                  className="inline-flex items-center gap-1.5"
+                  aria-hidden="true"
+                >
                   <Disc3 className="animate-vinyl-spin h-3.5 w-3.5 shrink-0 text-[var(--color-rose-med)]" />
                   <span className="inline-flex h-3.5 items-end gap-[2px]">
                     <span className="eq-bar eq-bar-1" />
@@ -1205,19 +1356,44 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                     <span className="eq-bar eq-bar-3" />
                     <span className="eq-bar eq-bar-4" />
                   </span>
-                </span>
+                </motion.span>
               ) : (
-                <Music2 className="h-3.5 w-3.5 shrink-0 text-[var(--color-rose-med)]" aria-hidden="true" />
+                <motion.span
+                  key={`pill-idle-${trackChangeTick}`}
+                  initial={trackChangeTick > 0 ? { scale: 0.75, rotate: trackDir * 18 } : false}
+                  animate={{ scale: 1, rotate: 0 }}
+                  transition={SPRING_ISLAND_BOUNCE}
+                  className="inline-flex shrink-0"
+                  aria-hidden="true"
+                >
+                  <Music2 className="h-3.5 w-3.5 text-[var(--color-rose-med)]" />
+                </motion.span>
               )}
-              <span className="max-w-[115px] overflow-hidden whitespace-nowrap text-xs font-semibold text-[var(--color-ink)]">
-                <span className={isPlaying && displayTitle.length > 15 ? 'animate-marquee' : 'block truncate'}>
-                  {displayTitle}
-                </span>
+              <span className="relative block max-w-[115px] overflow-hidden whitespace-nowrap text-xs font-semibold text-[var(--color-ink)]">
+                <AnimatePresence mode="popLayout" custom={trackDir} initial={false}>
+                  <motion.span
+                    key={`pill-title-${displayTitle}-${trackChangeTick}`}
+                    custom={trackDir}
+                    variants={TRACK_TITLE_VARIANTS}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    transition={TRACK_TITLE_TRANSITION}
+                    className="block"
+                  >
+                    <span className={isPlaying && displayTitle.length > 15 ? 'animate-marquee' : 'block truncate'}>
+                      {displayTitle}
+                    </span>
+                  </motion.span>
+                </AnimatePresence>
               </span>
             </button>
 
-            <button
+            <motion.button
               type="button"
+              whileHover={{ scale: 1.12 }}
+              whileTap={{ scale: 0.86 }}
+              transition={SPRING_ISLAND_BOUNCE}
               onClick={() => {
                 setManuallyStopped(false);
                 setViewMode('mini');
@@ -1227,10 +1403,13 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
               className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
             >
               <Minimize2 className="h-3 w-3" aria-hidden="true" />
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileHover={{ scale: 1.12, y: -1 }}
+              whileTap={{ scale: 0.86 }}
+              transition={SPRING_ISLAND_BOUNCE}
               onClick={() => {
                 setManuallyStopped(false);
                 setViewMode('expanded');
@@ -1240,94 +1419,199 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
               className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
             >
               <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </>
+            </motion.button>
+          </motion.div>
         ) : isMiniMode ? (
-          <div className="mb-1.5 flex items-center justify-between gap-1.5 px-0.5">
-            <div className="flex min-w-0 items-center gap-1.5">
+          <motion.div
+            key="chill-header-mini"
+            layout="position"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+            className="mb-1.5 flex items-center justify-between gap-1.5 px-0.5"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
               {!useSpotifyEmbed && (
                 <>
-                  <button
+                  <motion.button
                     type="button"
+                    whileHover={{ scale: 1.12 }}
+                    whileTap={{ scale: 0.84, x: -3 }}
+                    transition={SPRING_ISLAND_BOUNCE}
                     onClick={handlePrevTrack}
                     aria-label="Bài hoặc kênh trước"
                     className="rounded-md p-1 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
                   >
                     <SkipBack className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                  <button
+                  </motion.button>
+                  <motion.button
                     type="button"
+                    whileHover={{ scale: 1.08 }}
+                    whileTap={{ scale: 0.86 }}
+                    transition={SPRING_ISLAND_BOUNCE}
                     onClick={() => (isPlaying ? stopAllPlayback(true) : void startCurrentChannel())}
                     aria-label={isPlaying ? 'Dừng nhạc' : 'Phát nhạc'}
                     className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--color-rose-med)] text-white hover:bg-[var(--color-rose-med-hover)]"
                   >
-                    {isPlaying ? (
-                      <Pause className="h-3 w-3" aria-hidden="true" />
-                    ) : (
-                      <Play className="h-3 w-3 translate-x-0.5" aria-hidden="true" />
-                    )}
-                  </button>
-                  <button
+                    <AnimatePresence mode="wait" initial={false}>
+                      {isPlaying ? (
+                        <motion.span
+                          key="mini-pause"
+                          initial={{ scale: 0.55, opacity: 0, rotate: -25 }}
+                          animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                          exit={{ scale: 0.55, opacity: 0, rotate: 25 }}
+                          transition={SPRING_ISLAND_BOUNCE}
+                          className="inline-flex"
+                        >
+                          <Pause className="h-3 w-3" aria-hidden="true" />
+                        </motion.span>
+                      ) : (
+                        <motion.span
+                          key="mini-play"
+                          initial={{ scale: 0.55, opacity: 0, rotate: 25 }}
+                          animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                          exit={{ scale: 0.55, opacity: 0, rotate: -25 }}
+                          transition={SPRING_ISLAND_BOUNCE}
+                          className="inline-flex"
+                        >
+                          <Play className="h-3 w-3 translate-x-0.5" aria-hidden="true" />
+                        </motion.span>
+                      )}
+                    </AnimatePresence>
+                  </motion.button>
+                  <motion.button
                     type="button"
+                    whileHover={{ scale: 1.12 }}
+                    whileTap={{ scale: 0.84, x: 3 }}
+                    transition={SPRING_ISLAND_BOUNCE}
                     onClick={handleNextTrack}
                     aria-label="Bài hoặc kênh tiếp theo"
                     className="rounded-md p-1 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
                   >
                     <SkipForward className="h-3 w-3" aria-hidden="true" />
-                  </button>
+                  </motion.button>
                 </>
               )}
-              {useSpotifyEmbed && (
+              {useSpotifyEmbed ? (
                 <Disc3 className="h-3.5 w-3.5 shrink-0 text-[var(--color-sage-med)]" aria-hidden="true" />
-              )}
-              <span className="truncate text-[11px] font-semibold text-[var(--color-ink)]">
-                {displayTitle}
-              </span>
+              ) : isPlaying ? (
+                <motion.span
+                  key={`mini-wave-${trackChangeTick}`}
+                  initial={trackChangeTick > 0 ? { scale: 0.72, y: 2 } : false}
+                  animate={{ scale: 1, y: 0 }}
+                  transition={SPRING_ISLAND_BOUNCE}
+                  className="inline-flex h-3 shrink-0 items-end gap-[2px]"
+                  aria-hidden="true"
+                >
+                  <span className="eq-bar eq-bar-1" />
+                  <span className="eq-bar eq-bar-2" />
+                  <span className="eq-bar eq-bar-3" />
+                </motion.span>
+              ) : null}
+              <div className="relative min-w-0 flex-1 overflow-hidden">
+                <AnimatePresence mode="popLayout" custom={trackDir} initial={false}>
+                  <motion.span
+                    key={`mini-title-${displayTitle}-${trackChangeTick}`}
+                    custom={trackDir}
+                    variants={TRACK_TITLE_VARIANTS}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    transition={TRACK_TITLE_TRANSITION}
+                    className="block truncate text-[11px] font-semibold text-[var(--color-ink)]"
+                  >
+                    {displayTitle}
+                  </motion.span>
+                </AnimatePresence>
+              </div>
             </div>
             <div className="flex shrink-0 items-center gap-0.5">
-              <button
+              <motion.button
                 type="button"
+                whileHover={{ scale: 1.12 }}
+                whileTap={{ scale: 0.86 }}
+                transition={SPRING_ISLAND_BOUNCE}
                 onClick={() => setViewMode('pill')}
                 aria-label="Thu thành viên thuốc nhỏ"
                 title="Thu thành viên thuốc nhỏ (nhạc vẫn phát nền)"
                 className="rounded-md p-1 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
               >
                 <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
+                whileHover={{ scale: 1.12 }}
+                whileTap={{ scale: 0.86 }}
+                transition={SPRING_ISLAND_BOUNCE}
                 onClick={() => setViewMode('expanded')}
                 aria-label="Mở rộng Góc chill"
                 title="Mở rộng chọn kênh & gắn link"
                 className="rounded-md p-1 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
               >
                 <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              </motion.button>
             </div>
-          </div>
+          </motion.div>
         ) : (
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border-warm)] pb-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--color-rose-tint)] text-[var(--color-rose-med)]">
-                <Music2 className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <p className="font-display text-sm font-semibold text-[var(--color-ink)] truncate">
-                  Góc chill · {displayTitle}
-                </p>
-                <p className="text-[11px] text-[var(--color-ink-muted)] truncate">
-                  {currentChannel.kind === 'spotify' && activeSpotifyMedia
-                    ? 'Spotify · Đang kết nối'
-                    : activeYouTubeMedia?.isCustom && currentChannel.kind === 'youtube'
-                      ? 'Đang phát từ link YouTube riêng'
-                      : currentChannel.subtitle}
-                </p>
+          <motion.div
+            key="chill-header-expanded"
+            layout="position"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
+            className="flex items-center justify-between gap-2 border-b border-[var(--color-border-warm)] pb-2.5"
+          >
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <motion.div
+                key={`exp-icon-${trackChangeTick}-${isPlaying ? 'on' : 'off'}`}
+                initial={trackChangeTick > 0 ? { scale: 0.78, rotate: trackDir * 14 } : false}
+                animate={{ scale: 1, rotate: 0 }}
+                transition={SPRING_ISLAND_BOUNCE}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--color-rose-tint)] text-[var(--color-rose-med)]"
+              >
+                {isPlaying ? (
+                  <span className="inline-flex h-4 items-end gap-[2px]" aria-hidden="true">
+                    <span className="eq-bar eq-bar-1" />
+                    <span className="eq-bar eq-bar-2" />
+                    <span className="eq-bar eq-bar-3" />
+                    <span className="eq-bar eq-bar-4" />
+                  </span>
+                ) : (
+                  <Music2 className="h-4 w-4" aria-hidden="true" />
+                )}
+              </motion.div>
+              <div className="min-w-0 flex-1 overflow-hidden">
+                <AnimatePresence mode="popLayout" custom={trackDir} initial={false}>
+                  <motion.div
+                    key={`exp-title-${displayTitle}-${trackChangeTick}`}
+                    custom={trackDir}
+                    variants={TRACK_TITLE_VARIANTS}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    transition={TRACK_TITLE_TRANSITION}
+                  >
+                    <p className="font-display text-sm font-semibold text-[var(--color-ink)] truncate">
+                      Góc chill · {displayTitle}
+                    </p>
+                    <p className="text-[11px] text-[var(--color-ink-muted)] truncate">
+                      {currentChannel.kind === 'spotify' && activeSpotifyMedia
+                        ? 'Spotify · Đang kết nối'
+                        : activeYouTubeMedia?.isCustom && currentChannel.kind === 'youtube'
+                          ? 'Đang phát từ link YouTube riêng'
+                          : currentChannel.subtitle}
+                    </p>
+                  </motion.div>
+                </AnimatePresence>
               </div>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              <button
+              <motion.button
                 type="button"
+                whileHover={{ scale: 1.05 }}
+                whileTap={{ scale: 0.9 }}
+                transition={SPRING_ISLAND_BOUNCE}
                 onClick={() => setViewMode('mini')}
                 aria-label="Thu gọn thành thanh mini 1 dòng"
                 title="Thu gọn thành thanh mini 1 dòng"
@@ -1335,18 +1619,21 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
               >
                 <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Mini</span>
-              </button>
-              <button
+              </motion.button>
+              <motion.button
                 type="button"
+                whileHover={{ scale: 1.1, y: 1 }}
+                whileTap={{ scale: 0.86 }}
+                transition={SPRING_ISLAND_BOUNCE}
                 onClick={() => setViewMode('pill')}
                 aria-label="Thu gọn thành viên thuốc nhỏ"
                 title="Thu thành viên thuốc nhỏ (nhạc vẫn phát nền)"
                 className="inline-flex items-center gap-0.5 rounded-lg p-1.5 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
               >
                 <ChevronDown className="h-4 w-4" aria-hidden="true" />
-              </button>
+              </motion.button>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {/* 2. Single persistent YouTube Frame — stays IN-VIEWPORT (opacity 0.01 when hidden) so Chrome never throttles audio! */}
@@ -1354,7 +1641,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
           <div
             className={
               isPillMode || hideYouTubeVideoBox
-                ? 'pointer-events-none fixed bottom-2 right-2 -z-10 h-[200px] w-[200px] overflow-hidden opacity-[0.01]'
+                ? 'pointer-events-none absolute bottom-0 right-0 -z-10 h-[200px] w-[200px] overflow-hidden opacity-[0.01]'
                 : isMiniMode
                   ? 'flex justify-center overflow-hidden rounded-xl bg-black/95'
                   : 'mt-3 flex justify-center overflow-hidden rounded-xl border border-[var(--color-border-warm)] bg-black/95 p-1'
@@ -1372,7 +1659,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
           <div
             className={
               isPillMode
-                ? 'pointer-events-none fixed -left-[9999px] bottom-0 h-[80px] w-[300px] opacity-0'
+                ? 'pointer-events-none absolute -left-[9999px] bottom-0 h-[80px] w-[300px] opacity-0'
                 : isMiniMode
                   ? 'mt-1'
                   : 'mt-3'
@@ -1390,31 +1677,49 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
           </div>
         )}
 
-        {/* 4. Expanded-only Body */}
+        {/* 4. Expanded-only Body — unmounts immediately on close so outer shell shrinks smoothly from frame 1 */}
         {viewMode === 'expanded' && (
-          <>
+          <motion.div
+            key="chill-expanded-body"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2, delay: 0.04, ease: [0.22, 1, 0.36, 1] }}
+            className="max-h-[calc(84vh-4.5rem)] overflow-y-auto overscroll-contain pr-0.5"
+          >
 
               {/* Channel pills */}
               <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Chọn kênh nhạc">
                 {CHILL_CHANNELS.map((ch) => {
                   const active = ch.id === state.channelId;
                   return (
-                    <button
+                    <motion.button
                       key={ch.id}
                       type="button"
+                      whileTap={{ scale: 0.94 }}
+                      transition={SPRING_SNAPPY}
                       onClick={() => handleSelectChannel(ch.id)}
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      className={`relative inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                         active
-                          ? 'bg-[var(--color-rose-med)] text-white shadow-xs'
+                          ? 'text-white'
                           : 'bg-[var(--color-surface-soft)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
                       }`}
                     >
-                      {ch.kind === 'audio' && <Music2 className="h-3 w-3" aria-hidden="true" />}
-                      {ch.kind === 'rain' && <CloudRain className="h-3 w-3" aria-hidden="true" />}
-                      {ch.kind === 'spotify' && <Disc3 className="h-3 w-3" aria-hidden="true" />}
-                      {ch.kind === 'youtube' && <Youtube className="h-3 w-3" aria-hidden="true" />}
-                      <span>{ch.label}</span>
-                    </button>
+                      {active && (
+                        <motion.span
+                          layoutId="chill-active-channel-bg"
+                          transition={SPRING_ISLAND}
+                          className="absolute inset-0 rounded-full bg-[var(--color-rose-med)] shadow-xs"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="relative z-10 inline-flex items-center gap-1">
+                        {ch.kind === 'audio' && <Music2 className="h-3 w-3" aria-hidden="true" />}
+                        {ch.kind === 'rain' && <CloudRain className="h-3 w-3" aria-hidden="true" />}
+                        {ch.kind === 'spotify' && <Disc3 className="h-3 w-3" aria-hidden="true" />}
+                        {ch.kind === 'youtube' && <Youtube className="h-3 w-3" aria-hidden="true" />}
+                        <span>{ch.label}</span>
+                      </span>
+                    </motion.button>
                   );
                 })}
               </div>
@@ -1423,16 +1728,22 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
               {!useSpotifyEmbed && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--color-surface-soft)] px-3 py-2">
                   <div className="flex items-center gap-1">
-                    <button
+                    <motion.button
                       type="button"
+                      whileHover={{ scale: 1.12 }}
+                      whileTap={{ scale: 0.84, x: -3 }}
+                      transition={SPRING_ISLAND_BOUNCE}
                       onClick={handlePrevTrack}
                       aria-label="Bài hoặc kênh trước"
                       className="rounded-lg p-1.5 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-ink)]"
                     >
                       <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    <button
+                    </motion.button>
+                    <motion.button
                       type="button"
+                      whileHover={{ scale: 1.04 }}
+                      whileTap={{ scale: 0.92 }}
+                      transition={SPRING_ISLAND_BOUNCE}
                       onClick={() =>
                         isPlaying ? stopAllPlayback(true) : void startCurrentChannel()
                       }
@@ -1449,15 +1760,18 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                           <span>{autoplayBlocked ? 'Chạm để phát' : 'Phát'}</span>
                         </>
                       )}
-                    </button>
-                    <button
+                    </motion.button>
+                    <motion.button
                       type="button"
+                      whileHover={{ scale: 1.12 }}
+                      whileTap={{ scale: 0.84, x: 3 }}
+                      transition={SPRING_ISLAND_BOUNCE}
                       onClick={handleNextTrack}
                       aria-label="Bài hoặc kênh tiếp theo"
                       className="rounded-lg p-1.5 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-ink)]"
                     >
                       <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
+                    </motion.button>
                   </div>
 
                   {!((showYouTubeFrame || currentChannel.kind === 'audio') && isIOS) && (
@@ -1688,23 +2002,39 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                     {activeSpotifyMedia ? (
                       <>
                         {state.spotifyResolved?.youtubeVideoId ? (
-                          <div className="flex items-center gap-2.5 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-2.5">
+                          <div className="flex items-center gap-2.5 overflow-hidden rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-2.5">
                             {state.spotifyResolved.thumbnailUrl && (
-                              <img
+                              <motion.img
+                                key={`sp-thumb-${trackChangeTick}`}
+                                initial={trackChangeTick > 0 ? { scale: 0.88, opacity: 0.7 } : false}
+                                animate={{ scale: 1, opacity: 1 }}
+                                transition={SPRING_ISLAND_BOUNCE}
                                 src={state.spotifyResolved.thumbnailUrl}
                                 alt={state.spotifyResolved.title}
                                 className="h-11 w-11 shrink-0 rounded-lg object-cover"
                               />
                             )}
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-xs font-semibold text-[var(--color-ink)]">
-                                {activeSpotifyTrack?.title || state.spotifyResolved.title}
-                              </p>
-                              <p className="truncate text-[10px] font-medium text-[var(--color-sage-med)]">
-                                {spotifyTracks.length > 1
-                                  ? `${state.spotifyResolved.title} · Bài ${spotifyTrackIdx + 1}/${spotifyTracks.length}`
-                                  : activeSpotifyTrack?.artist || 'Đã kết nối · Thuần âm thanh'}
-                              </p>
+                            <div className="relative min-w-0 flex-1 overflow-hidden">
+                              <AnimatePresence mode="popLayout" custom={trackDir} initial={false}>
+                                <motion.div
+                                  key={`sp-card-${activeSpotifyTrack?.title || state.spotifyResolved.title}-${trackChangeTick}`}
+                                  custom={trackDir}
+                                  variants={TRACK_TITLE_VARIANTS}
+                                  initial="enter"
+                                  animate="center"
+                                  exit="exit"
+                                  transition={TRACK_TITLE_TRANSITION}
+                                >
+                                  <p className="truncate text-xs font-semibold text-[var(--color-ink)]">
+                                    {activeSpotifyTrack?.title || state.spotifyResolved.title}
+                                  </p>
+                                  <p className="truncate text-[10px] font-medium text-[var(--color-sage-med)]">
+                                    {spotifyTracks.length > 1
+                                      ? `${state.spotifyResolved.title} · Bài ${spotifyTrackIdx + 1}/${spotifyTracks.length}`
+                                      : activeSpotifyTrack?.artist || 'Đã kết nối · Thuần âm thanh'}
+                                  </p>
+                                </motion.div>
+                              </AnimatePresence>
                             </div>
                           </div>
                         ) : (
@@ -1902,9 +2232,9 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                   />
                 </label>
               </div>
-          </>
+          </motion.div>
         )}
-      </div>
+      </motion.div>
     </aside>
   );
 };

@@ -177,6 +177,15 @@ export function gradeQuizAttempt(
   const scoreOutOfTen =
     totalMax > 0 ? Number(((totalEarned / totalMax) * 10).toFixed(2)) : 0;
 
+  const answersSnapshot: Record<string, UserAnswer> = {};
+  for (const [qId, ans] of Object.entries(answers)) {
+    if (ans.type === 'true_false') {
+      answersSnapshot[qId] = { type: 'true_false', selections: { ...ans.selections } };
+    } else {
+      answersSnapshot[qId] = { ...ans };
+    }
+  }
+
   return {
     quizId: quiz.id,
     quizTitle: quiz.title,
@@ -188,6 +197,7 @@ export function gradeQuizAttempt(
     correctCount,
     totalCount: quiz.questions.length,
     questionResults,
+    answers: answersSnapshot,
   };
 }
 

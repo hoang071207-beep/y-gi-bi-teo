@@ -41,8 +41,8 @@ interface SettingsModalProps {
 }
 
 const SCHOOL_SUGGESTIONS = [
+  'Đại Học Y Dược Thành Phố Hồ Chí Minh',
   'Đại học Y Hà Nội',
-  'ĐH Y Dược TP.HCM',
   'ĐH Y Khoa Phạm Ngọc Thạch',
   'ĐH Y Dược Cần Thơ',
   'Học viện Quân Y',
@@ -104,7 +104,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onUpdateProfile({
       ...profile,
       studentName: studentName.trim() || 'Bác sĩ tương lai',
-      targetSchool: targetSchool.trim() || 'Đại học Y Hà Nội',
+      targetSchool:
+        targetSchool.trim() || 'Đại Học Y Dược Thành Phố Hồ Chí Minh',
       examDate: examDate || '2027-06-26',
       targetScore:
         !Number.isNaN(parsedScore) && parsedScore > 0 && parsedScore <= 30

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion, useInView } from 'motion/react';
+import { motion, useInView, useScroll, useSpring } from 'motion/react';
 
 export const SPRING_SNAPPY = {
   type: 'spring' as const,
@@ -13,6 +13,21 @@ export const SPRING_GENTLE = {
   stiffness: 260,
   damping: 26,
   mass: 0.9,
+};
+
+// Critically damped (zero overshoot) for smooth 60fps Dynamic Island open/close morphing
+export const SPRING_ISLAND = {
+  type: 'spring' as const,
+  stiffness: 420,
+  damping: 38,
+  mass: 0.8,
+};
+
+export const SPRING_ISLAND_BOUNCE = {
+  type: 'spring' as const,
+  stiffness: 460,
+  damping: 30,
+  mass: 0.65,
 };
 
 export const EASE_SMOOTH = [0.22, 1, 0.36, 1] as const;
@@ -227,5 +242,57 @@ export const CelebrationConfetti: React.FC<CelebrationConfettiProps> = ({ trigge
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 z-50"
     />
+  );
+};
+
+/**
+ * Ultra-thin scroll progress bar anchored to TopNav bottom edge.
+ */
+export const ScrollProgressBar: React.FC = () => {
+  const { scrollYProgress } = useScroll();
+  const scaleX = useSpring(scrollYProgress, {
+    stiffness: 240,
+    damping: 32,
+    restDelta: 0.001,
+  });
+
+  return (
+    <motion.div
+      aria-hidden="true"
+      style={{ scaleX }}
+      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] origin-left bg-gradient-to-r from-[var(--color-rose-med)] via-[var(--color-amber-med)] to-[var(--color-sage-med)] opacity-85"
+    />
+  );
+};
+
+interface SpotlightCardProps {
+  children: React.ReactNode;
+  className?: string;
+}
+
+/**
+ * Warm cursor-following spotlight card (pointer fine devices only, zero re-renders).
+ */
+export const SpotlightCard: React.FC<SpotlightCardProps> = ({
+  children,
+  className = '',
+}) => {
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || !ref.current) return;
+    const rect = ref.current.getBoundingClientRect();
+    ref.current.style.setProperty('--spot-x', `${e.clientX - rect.left}px`);
+    ref.current.style.setProperty('--spot-y', `${e.clientY - rect.top}px`);
+  };
+
+  return (
+    <div
+      ref={ref}
+      onPointerMove={handlePointerMove}
+      className={`spotlight-card relative overflow-hidden ${className}`}
+    >
+      <div className="relative z-10">{children}</div>
+    </div>
   );
 };

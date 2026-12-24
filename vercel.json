@@ -1,5 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/*.ts": {
+      "maxDuration": 60
+    }
+  },
   "rewrites": [
     {
       "source": "/((?!api/|assets/|audio/|registerSW\\.js|sw\\.js|workbox-.*|manifest\\.json|version\\.json|icon\\.svg|apple-touch-icon\\.png|pwa-.*).*)",

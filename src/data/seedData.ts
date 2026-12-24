@@ -58,9 +58,9 @@ BẢNG ĐÁP ÁN
 
 export const INITIAL_STUDY_PROFILE: StudyProfile = {
   studentName: 'Bác sĩ tương lai',
-  targetSchool: 'Đại học Y Hà Nội',
+  targetSchool: 'Đại Học Y Dược Thành Phố Hồ Chí Minh',
   examDate: '2027-06-26',
-  targetScore: 28.5,
+  targetScore: 29.5,
   completedShifts: 4,
   totalFocusMinutes: 180,
 };

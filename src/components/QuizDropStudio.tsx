@@ -1,8 +1,10 @@
 import React, { useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
   CheckCircle2,
   Download,
+  FileCheck2,
   FileText,
   Play,
   Save,
@@ -21,6 +23,12 @@ import type {
   QuizQuestion,
   Subject,
 } from '../types/study';
+import {
+  countMissingAnswers,
+  mergeAnswerKeyIntoQuestions,
+  parseAnswerKeyText,
+  type AnswerKeyEntry,
+} from '../utils/answerKeyMerge';
 import { preprocessDocxHtml } from '../utils/docxHelper';
 import { parseQuizText } from '../utils/quizParser';
 import { shuffleQuizQuestions } from '../utils/quizScoring';
@@ -34,6 +42,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
   onSaveAndStartQuiz,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const answerKeyInputRef = useRef<HTMLInputElement | null>(null);
   const [rawText, setRawText] = useState('');
   const [quizTitle, setQuizTitle] = useState('Đề kiểm tra tự động');
   const [subject, setSubject] = useState<Subject>('Sinh học');
@@ -42,12 +51,16 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
   const [shuffleOptions, setShuffleOptions] = useState(false);
 
   const [isDragging, setIsDragging] = useState(false);
+  const [isDraggingAnswerKey, setIsDraggingAnswerKey] = useState(false);
   const [uploadedFileInfo, setUploadedFileInfo] = useState<{
     name: string;
     mimeType: string;
     base64?: string;
     isBinary: boolean;
   } | null>(null);
+  const [answerKeyFileName, setAnswerKeyFileName] = useState<string | null>(null);
+  const [pendingAnswerKey, setPendingAnswerKey] = useState<AnswerKeyEntry[]>([]);
+  const [isParsingAnswerKey, setIsParsingAnswerKey] = useState(false);
 
   const [parsedQuestions, setParsedQuestions] = useState<QuizQuestion[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -144,6 +157,23 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
           );
           return;
         }
+        // Auto-rescue with Offline parser when text is available
+        const fallbackText = (params?.textOverride ?? rawText).trim();
+        if (fallbackText && !(params?.fileBase64 ?? uploadedFileInfo?.base64)) {
+          const offline = parseQuizText(fallbackText, quizTitle);
+          if (offline.questions.length > 0) {
+            const applied =
+              pendingAnswerKey.length > 0
+                ? mergeAnswerKeyIntoQuestions(offline.questions, pendingAnswerKey)
+                : { questions: offline.questions, matchedCount: 0 };
+            setParsedQuestions(applied.questions);
+            setSubject(offline.subject);
+            setStatusMessage(
+              `AI đang bận — đã tự động cứu bằng Phân tích nhanh (Offline) được ${applied.questions.length} câu hỏi!`
+            );
+            return;
+          }
+        }
         setErrorMsg(
           data.error ||
             `Máy chủ AI phản hồi lỗi (${response.status}). Bạn vẫn có thể dán văn bản hoặc dùng tệp .docx/.txt với nút "Phân tích nhanh (Offline)".`
@@ -154,15 +184,34 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
         setErrorMsg('AI chưa tìm thấy câu hỏi nào trong tài liệu này.');
         return;
       }
+      const applied =
+        pendingAnswerKey.length > 0
+          ? mergeAnswerKeyIntoQuestions(data.questions, pendingAnswerKey)
+          : { questions: data.questions, matchedCount: 0 };
       setQuizTitle(data.title || quizTitle);
       setSubject(data.subject || subject);
-      setParsedQuestions(data.questions);
+      setParsedQuestions(applied.questions);
       setWarnings([]);
-      setDurationMinutes(Math.max(5, Math.min(90, data.questions.length * 2)));
+      setDurationMinutes(Math.max(5, Math.min(90, applied.questions.length * 2)));
+      const missingNow = countMissingAnswers(applied.questions);
       setStatusMessage(
-        `Đã trích xuất thành công ${data.questions.length} câu hỏi từ tài liệu.`
+        missingNow > 0
+          ? `Đã trích xuất ${applied.questions.length} câu hỏi (${missingNow} câu chưa có đáp án — bạn có thể thả file đáp án vào ô bên cạnh).`
+          : `Đã trích xuất thành công ${applied.questions.length} câu hỏi đầy đủ đáp án.`
       );
     } catch {
+      const fallbackText = (params?.textOverride ?? rawText).trim();
+      if (fallbackText && !(params?.fileBase64 ?? uploadedFileInfo?.base64)) {
+        const offline = parseQuizText(fallbackText, quizTitle);
+        if (offline.questions.length > 0) {
+          setParsedQuestions(offline.questions);
+          setSubject(offline.subject);
+          setStatusMessage(
+            `Không kết nối được AI — đã tự động trích xuất ${offline.questions.length} câu bằng chế độ Offline.`
+          );
+          return;
+        }
+      }
       setErrorMsg(
         'Không kết nối được tới máy chủ AI (có thể đang ngoại tuyến). Bạn vẫn có thể dùng "Phân tích nhanh (Offline)" cho file Word/.txt hoặc văn bản thuần.'
       );
@@ -175,18 +224,125 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
     setErrorMsg(null);
     setStatusMessage(null);
     const result = parseQuizText(textToParse, titleOverride ?? quizTitle);
-    setParsedQuestions(result.questions);
+    const applied =
+      pendingAnswerKey.length > 0
+        ? mergeAnswerKeyIntoQuestions(result.questions, pendingAnswerKey)
+        : { questions: result.questions, matchedCount: 0 };
+    setParsedQuestions(applied.questions);
     setWarnings(result.warnings);
-    if (result.questions.length > 0) {
+    if (applied.questions.length > 0) {
       setSubject(result.subject);
       if (result.title) setQuizTitle(result.title);
-      setDurationMinutes(Math.max(5, Math.min(90, result.questions.length * 2)));
+      setDurationMinutes(Math.max(5, Math.min(90, applied.questions.length * 2)));
+      const missingNow = countMissingAnswers(applied.questions);
       setStatusMessage(
-        `Đã tạo xem trước ${result.questions.length} câu hỏi (${result.formatDetected.toUpperCase()}).`
+        missingNow > 0
+          ? `Đã trích xuất ${applied.questions.length} câu (${missingNow} câu chưa có đáp án — thả file đáp án vào ô bên cạnh nếu có).`
+          : `Đã tạo xem trước ${applied.questions.length} câu hỏi (${result.formatDetected.toUpperCase()}).`
       );
     } else if (result.warnings.length > 0) {
       setErrorMsg(result.warnings[0]);
     }
+  };
+
+  const applyAnswerKeyEntries = (entries: AnswerKeyEntry[], fileName: string) => {
+    setAnswerKeyFileName(fileName);
+    if (entries.length === 0) {
+      setErrorMsg(
+        `Không tìm thấy bảng đáp án hợp lệ trong tệp "${fileName}". Hãy kiểm tra định dạng (VD: 1.A 2.B 3.C hoặc ảnh bảng đáp án rõ nét).`
+      );
+      return;
+    }
+    setPendingAnswerKey(entries);
+    if (parsedQuestions.length > 0) {
+      const merged = mergeAnswerKeyIntoQuestions(parsedQuestions, entries);
+      setParsedQuestions(merged.questions);
+      setStatusMessage(
+        `Đã ghép thành công đáp án cho ${merged.matchedCount}/${parsedQuestions.length} câu từ "${fileName}"!`
+      );
+    } else {
+      setStatusMessage(
+        `Đã nạp sẵn ${entries.length} đáp án từ "${fileName}". Giờ bạn chỉ cần thả file đề thi vào ô bên trái để tự động ghép!`
+      );
+    }
+  };
+
+  const processAnswerKeyFile = async (file: File) => {
+    setErrorMsg(null);
+    setStatusMessage(null);
+
+    const isTextLike =
+      file.type.startsWith('text/') ||
+      /\.(txt|md|csv|json)$/i.test(file.name);
+
+    if (isTextLike) {
+      const text = await file.text();
+      applyAnswerKeyEntries(parseAnswerKeyText(text), file.name);
+      return;
+    }
+
+    if (/\.docx$/i.test(file.name)) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const htmlResult = await mammoth.convertToHtml({ arrayBuffer: buffer });
+        const extracted = preprocessDocxHtml(htmlResult.value || '');
+        applyAnswerKeyEntries(parseAnswerKeyText(extracted), file.name);
+      } catch {
+        setErrorMsg('Không thể đọc file Word đáp án (.docx) này.');
+      }
+      return;
+    }
+
+    const isBinary =
+      file.type === 'application/pdf' ||
+      file.type.startsWith('image/') ||
+      /\.(pdf|png|jpe?g|webp)$/i.test(file.name);
+
+    if (isBinary) {
+      setIsParsingAnswerKey(true);
+      try {
+        const isImage =
+          file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+        if (!isImage && file.size > 3.2 * 1024 * 1024) {
+          setErrorMsg('Tệp PDF đáp án vượt quá 3.2MB. Hãy chụp ảnh bảng đáp án hoặc chuyển sang .docx/.txt.');
+          return;
+        }
+        const payload = isImage
+          ? await compressImageToBase64(file)
+          : { base64: await readFileToBase64(file), mimeType: file.type || 'application/pdf' };
+
+        const res = await fetch('/api/parse-quiz', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'answer_key',
+            fileBase64: payload.base64,
+            mimeType: payload.mimeType,
+            fileName: file.name,
+            questionCount: parsedQuestions.length || undefined,
+          }),
+        });
+        const rawBody = await res.text();
+        let data: { answers?: AnswerKeyEntry[]; error?: string } = {};
+        try {
+          data = rawBody ? (JSON.parse(rawBody) as typeof data) : {};
+        } catch {
+          // Ignore
+        }
+        if (!res.ok) {
+          setErrorMsg(data.error || `Không thể đọc tệp đáp án bằng AI (${res.status}).`);
+          return;
+        }
+        applyAnswerKeyEntries(Array.isArray(data.answers) ? data.answers : [], file.name);
+      } catch {
+        setErrorMsg('Không kết nối được tới máy chủ AI để đọc ảnh/PDF đáp án.');
+      } finally {
+        setIsParsingAnswerKey(false);
+      }
+      return;
+    }
+
+    setErrorMsg('Định dạng tệp đáp án chưa hỗ trợ. Hãy dùng .docx, .txt, .pdf hoặc ảnh chụp bảng đáp án.');
   };
 
   const processFile = async (file: File) => {
@@ -394,64 +550,190 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left: Dropzone + Raw Input */}
-        <div className="space-y-5 lg:col-span-6">
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setIsDragging(false);
-              const file = e.dataTransfer.files?.[0];
-              if (file) void processFile(file);
-            }}
-            className={`rounded-2xl border-2 border-dashed p-6 text-center transition-colors ${
-              isDragging
-                ? 'border-[var(--color-rose-med)] bg-[var(--color-rose-tint)]'
-                : 'border-[var(--color-border-warm)] bg-[var(--color-surface)]'
-            }`}
-          >
-            <UploadCloud
-              className="mx-auto h-9 w-9 text-[var(--color-rose-med)]"
-              aria-hidden="true"
-            />
-            <p className="mt-3 text-sm font-semibold text-[var(--color-ink)]">
-              Kéo thả tệp câu hỏi &amp; đáp án vào đây
-            </p>
-            <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
-              Word (.docx), .txt, .md, .csv, .json phân tích tức thì · PDF &amp; Ảnh chụp dùng AI trích xuất
-            </p>
-            <div className="mt-4 flex justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="rounded-lg bg-[var(--color-surface-soft)] px-4 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-border-warm)] whitespace-nowrap"
-              >
-                Chọn tệp từ máy
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".docx,.txt,.md,.csv,.json,.pdf,image/*"
-                className="sr-only"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void processFile(file);
-                  e.currentTarget.value = '';
-                }}
-              />
-            </div>
+        {/* Left: Dual Dropzone (Question File + Separate Answer Key File) + Raw Input */}
+        <div className="space-y-4 lg:col-span-6">
+          {(() => {
+            const missingCount = countMissingAnswers(parsedQuestions);
+            const needsAnswerKey = parsedQuestions.length > 0 && missingCount > 0;
+            return (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* Box 1: Question File */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) void processFile(file);
+                    }}
+                    className={`relative overflow-hidden rounded-2xl border-2 border-dashed p-5 text-center transition-all duration-300 ${
+                      isDragging || isParsingAi
+                        ? 'border-[var(--color-rose-med)] bg-[var(--color-rose-tint)] shadow-md'
+                        : 'border-[var(--color-border-warm)] bg-[var(--color-surface)] hover:border-[var(--color-rose-med)]/45'
+                    }`}
+                  >
+                    {(isDragging || isParsingAi) && (
+                      <div
+                        aria-hidden="true"
+                        className="animate-scanner-sweep pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-transparent via-[var(--color-rose-med)]/25 to-transparent"
+                      />
+                    )}
+                    <motion.div
+                      animate={
+                        isDragging || isParsingAi
+                          ? { y: [0, -5, 0], scale: [1, 1.08, 1] }
+                          : { y: 0, scale: 1 }
+                      }
+                      transition={
+                        isDragging || isParsingAi
+                          ? { duration: 1.2, repeat: Infinity, ease: 'easeInOut' }
+                          : { duration: 0.2 }
+                      }
+                    >
+                      <UploadCloud
+                        className="mx-auto h-8 w-8 text-[var(--color-rose-med)]"
+                        aria-hidden="true"
+                      />
+                    </motion.div>
+                    <p className="mt-2.5 text-xs font-semibold text-[var(--color-ink)] sm:text-sm">
+                      1. Thả tệp đề thi
+                    </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-ink-muted)]">
+                      .docx, .txt, PDF hoặc ảnh chụp (tự nhận đáp án in đậm / tô màu / ký hiệu)
+                    </p>
+                    <div className="mt-3 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="rounded-lg bg-[var(--color-surface-soft)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-border-warm)] whitespace-nowrap"
+                      >
+                        Chọn tệp đề
+                      </button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".docx,.txt,.md,.csv,.json,.pdf,image/*"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void processFile(file);
+                          e.currentTarget.value = '';
+                        }}
+                      />
+                    </div>
+                    {uploadedFileInfo && (
+                      <p className="mt-2.5 inline-flex max-w-full items-center gap-1 text-[11px] font-medium text-[var(--color-sage-med)]">
+                        <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{uploadedFileInfo.name}</span>
+                      </p>
+                    )}
+                  </div>
 
-            {uploadedFileInfo && (
-              <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-sage-med)]">
-                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Đã nạp: {uploadedFileInfo.name}</span>
-              </p>
-            )}
-          </div>
+                  {/* Box 2: Separate Answer Key File */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDraggingAnswerKey(true);
+                    }}
+                    onDragLeave={() => setIsDraggingAnswerKey(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingAnswerKey(false);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) void processAnswerKeyFile(file);
+                    }}
+                    className={`relative overflow-hidden rounded-2xl border-2 border-dashed p-5 text-center transition-all duration-300 ${
+                      isDraggingAnswerKey || isParsingAnswerKey
+                        ? 'border-[var(--color-sage-med)] bg-[var(--color-sage-tint)] shadow-md'
+                        : needsAnswerKey
+                          ? 'border-[var(--color-amber-med)] bg-[var(--color-amber-tint)]/55 ring-2 ring-[var(--color-amber-med)]/30'
+                          : 'border-[var(--color-border-warm)] bg-[var(--color-surface)] hover:border-[var(--color-sage-med)]/50'
+                    }`}
+                  >
+                    {(isDraggingAnswerKey || isParsingAnswerKey) && (
+                      <div
+                        aria-hidden="true"
+                        className="animate-scanner-sweep pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-transparent via-[var(--color-sage-med)]/25 to-transparent"
+                      />
+                    )}
+                    <FileCheck2
+                      className={`mx-auto h-8 w-8 ${
+                        needsAnswerKey
+                          ? 'animate-heartbeat text-[var(--color-amber-med)]'
+                          : 'text-[var(--color-sage-med)]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <p className="mt-2.5 text-xs font-semibold text-[var(--color-ink)] sm:text-sm">
+                      2. Thả tệp đáp án riêng
+                    </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-ink-muted)]">
+                      Dùng khi file đề chưa có đáp án (.docx, .txt, PDF hoặc ảnh bảng đáp án)
+                    </p>
+                    <div className="mt-3 flex justify-center">
+                      <button
+                        type="button"
+                        disabled={isParsingAnswerKey}
+                        onClick={() => answerKeyInputRef.current?.click()}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                          needsAnswerKey
+                            ? 'bg-[var(--color-amber-med)] text-white hover:opacity-90'
+                            : 'bg-[var(--color-sage-tint)] text-[var(--color-sage-med)] hover:opacity-90'
+                        }`}
+                      >
+                        {isParsingAnswerKey ? 'Đang đọc đáp án...' : 'Chọn tệp đáp án'}
+                      </button>
+                      <input
+                        ref={answerKeyInputRef}
+                        type="file"
+                        accept=".docx,.txt,.md,.csv,.json,.pdf,image/*"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void processAnswerKeyFile(file);
+                          e.currentTarget.value = '';
+                        }}
+                      />
+                    </div>
+                    {answerKeyFileName && (
+                      <p className="mt-2.5 inline-flex max-w-full items-center gap-1 text-[11px] font-medium text-[var(--color-sage-med)]">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{answerKeyFileName}</span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {needsAnswerKey && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-amber-med)]/35 bg-[var(--color-amber-tint)] px-3.5 py-2.5 text-xs text-[var(--color-ink)]"
+                  >
+                    <span className="leading-relaxed">
+                      Phát hiện{' '}
+                      <strong className="text-[var(--color-amber-med)]">
+                        {missingCount}/{parsedQuestions.length} câu chưa có đáp án
+                      </strong>
+                      . Bạn có file hoặc ảnh bảng đáp án riêng không? Hãy thả vào ô{' '}
+                      <strong>2. Thả tệp đáp án riêng</strong> bên trên để hệ thống tự ghép!
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => answerKeyInputRef.current?.click()}
+                      className="rounded-lg bg-[var(--color-amber-med)] px-3 py-1 text-[11px] font-semibold text-white hover:opacity-90 whitespace-nowrap"
+                    >
+                      Nhập tệp đáp án ngay →
+                    </button>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
             <label

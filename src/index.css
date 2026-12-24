@@ -242,41 +242,97 @@ html.dark {
   }
 }
 
-@keyframes pillGlowPulse {
+@keyframes pillGlowOpacity {
   0%, 100% {
-    box-shadow: 0 6px 20px -6px color-mix(in srgb, var(--color-rose-med) 34%, transparent),
-                0 0 0 2px color-mix(in srgb, var(--color-rose-med) 22%, transparent);
+    opacity: 0.45;
   }
   50% {
-    box-shadow: 0 8px 26px -4px color-mix(in srgb, var(--color-rose-med) 52%, transparent),
-                0 0 0 4px color-mix(in srgb, var(--color-rose-med) 30%, transparent);
+    opacity: 0.95;
   }
 }
 
 @keyframes marqueeScroll {
   0%, 18% {
-    transform: translateX(0%);
+    transform: translate3d(0%, 0, 0);
   }
   72%, 85% {
-    transform: translateX(-42%);
+    transform: translate3d(-42%, 0, 0);
   }
   100% {
-    transform: translateX(0%);
+    transform: translate3d(0%, 0, 0);
   }
 }
 
 .animate-vinyl-spin {
   animation: vinylSpin 5.5s linear infinite;
+  will-change: transform;
 }
 
+/* GPU-composited glow ring (animates opacity only — zero box-shadow repaint per frame) */
 .animate-pill-glow {
-  animation: pillGlowPulse 2.8s ease-in-out infinite;
+  position: relative;
+}
+
+.animate-pill-glow::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 6px 22px -4px color-mix(in srgb, var(--color-rose-med) 48%, transparent),
+              0 0 0 2.5px color-mix(in srgb, var(--color-rose-med) 28%, transparent);
+  animation: pillGlowOpacity 2.8s ease-in-out infinite;
+  will-change: opacity;
 }
 
 .animate-marquee {
   display: inline-block;
   white-space: nowrap;
   animation: marqueeScroll 8.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Medical Scanner Sweep for QuizDropStudio */
+@keyframes scannerSweep {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.9;
+  }
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(520%);
+    opacity: 0;
+  }
+}
+
+.animate-scanner-sweep {
+  animation: scannerSweep 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Warm Spotlight hover glow (desktop pointer only) */
+.spotlight-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 240ms ease;
+  background: radial-gradient(
+    220px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    color-mix(in srgb, var(--color-rose-med) 13%, transparent),
+    transparent 70%
+  );
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .spotlight-card:hover::before {
+    opacity: 1;
+  }
 }
 
 .surface-elevated {

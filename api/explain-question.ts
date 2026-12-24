@@ -171,12 +171,29 @@ function buildCacheKey(
   return `${norm(subject)}|${norm(prompt)}|${norm(summary)}|${norm(optionsText)}`;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function callOpenAICompatible(params: {
   url: string;
   apiKey: string;
   model: string;
   userPrompt: string;
   extraHeaders?: Record<string, string>;
+  timeoutMs?: number;
 }): Promise<string> {
   const res = await fetch(params.url, {
     method: 'POST',
@@ -194,7 +211,7 @@ async function callOpenAICompatible(params: {
         { role: 'user', content: params.userPrompt },
       ],
     }),
-    signal: AbortSignal.timeout(18000),
+    signal: AbortSignal.timeout(params.timeoutMs ?? 10000),
   });
 
   if (!res.ok) {
@@ -213,7 +230,8 @@ async function callOpenAICompatible(params: {
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
-  if (req.method !== 'POST') {
+  try {
+    if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -297,42 +315,51 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     .join('\n');
 
   let rawExplanation = '';
+  const deadline = Date.now() + 26000;
+  const hasTime = () => Date.now() < deadline;
 
-  // Tier 1: Gemini (multi-key × multi-model)
-  for (const apiKey of geminiKeys) {
-    if (rawExplanation) break;
+  const tryGemini = async (apiKey: string, modelName: string): Promise<string> => {
     const ai = new GoogleGenAI({ apiKey });
-    for (const modelName of GEMINI_MODELS) {
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model: modelName,
+        contents: userPrompt,
+        config: {
+          systemInstruction: STRICT_SYSTEM_INSTRUCTION,
+          temperature: 0.15,
+          maxOutputTokens: 1400,
+        },
+      }),
+      7500,
+      `Gemini(${modelName})`
+    );
+    return response.text?.trim() || '';
+  };
+
+  // Tier 1a: Primary Gemini key × top 2 fast models (strict 7.5s cap each)
+  if (geminiKeys.length > 0 && hasTime()) {
+    for (const modelName of GEMINI_MODELS.slice(0, 2)) {
+      if (!hasTime()) break;
       try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: userPrompt,
-          config: {
-            systemInstruction: STRICT_SYSTEM_INSTRUCTION,
-            temperature: 0.15,
-            maxOutputTokens: 1400,
-          },
-        });
-        const text = response.text?.trim();
-        if (text) {
-          rawExplanation = text;
-          break;
-        }
+        rawExplanation = await tryGemini(geminiKeys[0], modelName);
+        if (rawExplanation) break;
       } catch (err) {
         console.warn(`explain-question Gemini(${modelName}) failed:`, err instanceof Error ? err.message : err);
       }
     }
   }
 
-  // Tier 2: Groq (free, ultra-fast)
-  if (!rawExplanation && groqKey) {
+  // Tier 2: Groq (free, ultra-fast ~0.8s — jump here early if Gemini throttles!)
+  if (!rawExplanation && groqKey && hasTime()) {
     for (const model of GROQ_MODELS) {
+      if (!hasTime()) break;
       try {
         rawExplanation = await callOpenAICompatible({
           url: 'https://api.groq.com/openai/v1/chat/completions',
           apiKey: groqKey,
           model,
           userPrompt,
+          timeoutMs: 9000,
         });
         if (rawExplanation) break;
       } catch (err) {
@@ -341,15 +368,34 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
   }
 
+  // Tier 1b: Remaining Gemini keys / fallback models
+  if (!rawExplanation && geminiKeys.length > 0 && hasTime()) {
+    for (let kIdx = 0; kIdx < geminiKeys.length; kIdx += 1) {
+      if (rawExplanation || !hasTime()) break;
+      const modelsToTry = kIdx === 0 ? GEMINI_MODELS.slice(2) : GEMINI_MODELS;
+      for (const modelName of modelsToTry) {
+        if (!hasTime()) break;
+        try {
+          rawExplanation = await tryGemini(geminiKeys[kIdx], modelName);
+          if (rawExplanation) break;
+        } catch (err) {
+          console.warn(`explain-question Gemini-backup(${modelName}) failed:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+  }
+
   // Tier 3: OpenRouter (:free models)
-  if (!rawExplanation && openRouterKey) {
+  if (!rawExplanation && openRouterKey && hasTime()) {
     for (const model of OPENROUTER_MODELS) {
+      if (!hasTime()) break;
       try {
         rawExplanation = await callOpenAICompatible({
           url: 'https://openrouter.ai/api/v1/chat/completions',
           apiKey: openRouterKey,
           model,
           userPrompt,
+          timeoutMs: 9000,
           extraHeaders: {
             'HTTP-Referer': 'https://tram-on-y.vercel.app',
             'X-Title': 'Tram On Y',
@@ -363,14 +409,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   // Tier 4a: Cerebras (free tier)
-  if (!rawExplanation && cerebrasKey) {
+  if (!rawExplanation && cerebrasKey && hasTime()) {
     for (const model of CEREBRAS_MODELS) {
+      if (!hasTime()) break;
       try {
         rawExplanation = await callOpenAICompatible({
           url: 'https://api.cerebras.ai/v1/chat/completions',
           apiKey: cerebrasKey,
           model,
           userPrompt,
+          timeoutMs: 8000,
         });
         if (rawExplanation) break;
       } catch (err) {
@@ -380,14 +428,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   // Tier 4b: Mistral (free tier)
-  if (!rawExplanation && mistralKey) {
+  if (!rawExplanation && mistralKey && hasTime()) {
     for (const model of MISTRAL_MODELS) {
+      if (!hasTime()) break;
       try {
         rawExplanation = await callOpenAICompatible({
           url: 'https://api.mistral.ai/v1/chat/completions',
           apiKey: mistralKey,
           model,
           userPrompt,
+          timeoutMs: 8000,
         });
         if (rawExplanation) break;
       } catch (err) {
@@ -414,4 +464,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
   explainCache.set(cacheKey, explanation);
   return res.status(200).json({ explanation, cached: false });
+  } catch (err) {
+    console.error('explain-question unhandled error:', err);
+    return res.status(500).json({
+      error: 'Máy chủ AI gặp sự cố tạm thời. Bạn bấm "Thử hỏi lại gia sư AI" sau vài giây nhé!',
+    });
+  }
 }

@@ -10,6 +10,7 @@ import {
   verifyPasscode,
 } from './src/utils/serverHelpers';
 import explainQuestionHandler from './api/explain-question';
+import parseQuizHandler from './api/parse-quiz';
 
 const PORT = Number(process.env.PORT) || 3000;
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
@@ -153,121 +154,8 @@ async function startServer() {
     return mod.default(req as never, res as never);
   });
 
-  app.post('/api/parse-quiz', async (req, res) => {
-    if (!guardAiRoute(req, res)) return;
-
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
-      return res.status(503).json({
-        error:
-          'Chưa cấu hình GEMINI_API_KEY cho tính năng AI đọc ảnh/PDF. Bạn vẫn có thể dùng nút "Phân tích nhanh (Offline)" cho file .docx/.txt/.md/.csv/.json hoặc văn bản thuần.',
-      });
-    }
-
-    const { text, fileBase64, mimeType, fileName, titleHint } = req.body as {
-      text?: string;
-      fileBase64?: string;
-      mimeType?: string;
-      fileName?: string;
-      titleHint?: string;
-    };
-
-    if ((!text || !text.trim()) && !fileBase64) {
-      return res.status(400).json({
-        error: 'Vui lòng dán nội dung câu hỏi hoặc tải lên một tệp đề thi.',
-      });
-    }
-
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-
-      const systemInstruction = `Bạn là trợ lý chuyển đổi đề thi THPT / đại học khối B (Toán, Hóa, Sinh) tại Việt Nam sang JSON có cấu trúc.
-Quy tắc bắt buộc:
-1. Trích xuất ĐẦY ĐỦ tất cả câu hỏi có trong tài liệu hoặc văn bản theo đúng thứ tự.
-2. Phân loại đúng dạng câu hỏi:
-   - "mcq": trắc nghiệm 4 lựa chọn A, B, C, D (điền options và correctOption).
-   - "true_false": câu hỏi Đúng/Sai gồm 4 ý a, b, c, d (điền subItems với isTrue: true/false).
-   - "short_answer": câu trả lời ngắn / tự luận điền số (điền correctAnswerText).
-3. Nếu đáp án nằm ở bảng đáp án cuối tài liệu hoặc đánh dấu (*, gạch chân, tô đậm), hãy ghép chính xác về từng câu.
-4. Viết phần explanation ngắn gọn, rõ ràng bằng tiếng Việt để học sinh hiểu vì sao chọn đáp án đó (nếu đề chưa có lời giải, hãy giải thích ngắn gọn chính xác).`;
-
-      const promptText = `Hãy phân tích nội dung đề thi sau (tên file gợi ý: ${fileName || 'Không rõ'}, tiêu đề gợi ý: ${titleHint || 'Đề ôn thi'}) và xuất JSON theo schema.${text ? `\n\nNội dung văn bản:\n${text}` : ''}`;
-
-      const inputContent: Array<Record<string, unknown>> = [];
-      if (fileBase64 && mimeType) {
-        if (mimeType.startsWith('image/')) {
-          inputContent.push({
-            type: 'image',
-            mime_type: mimeType,
-            data: fileBase64,
-          });
-        } else {
-          inputContent.push({
-            type: 'document',
-            mime_type: mimeType,
-            data: fileBase64,
-          });
-        }
-      }
-      inputContent.push({
-        type: 'text',
-        text: promptText,
-      });
-
-      const interaction = await ai.interactions.create({
-        model: GEMINI_MODEL,
-        input: inputContent as never,
-        system_instruction: systemInstruction,
-        generation_config: {
-          thinking_level: 'low',
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: QUIZ_JSON_SCHEMA,
-        },
-        store: false,
-      });
-
-      const rawOutput = interaction.output_text?.trim();
-      if (!rawOutput) {
-        return res.status(502).json({
-          error: 'AI không trả về dữ liệu đề thi. Vui lòng thử lại hoặc dùng Phân tích nhanh.',
-        });
-      }
-
-      const parsed = safeParseJson<{
-        title?: string;
-        subject?: string;
-        questions?: Array<Record<string, unknown>>;
-      }>(rawOutput);
-
-      const questions = (parsed.questions ?? []).map((q, idx) => ({
-        id: `ai-q-${Date.now()}-${idx + 1}`,
-        type: q.type ?? 'mcq',
-        subject: q.subject ?? parsed.subject ?? 'Khác',
-        prompt: String(q.prompt ?? '').trim(),
-        options: Array.isArray(q.options) ? q.options : undefined,
-        correctOption: q.correctOption ?? undefined,
-        subItems: Array.isArray(q.subItems) ? q.subItems : undefined,
-        correctAnswerText: q.correctAnswerText ? String(q.correctAnswerText) : undefined,
-        explanation: q.explanation ? String(q.explanation) : undefined,
-      }));
-
-      return res.json({
-        title: parsed.title || titleHint || 'Đề thi trích xuất bằng AI',
-        subject: parsed.subject || 'Khác',
-        questions,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Lỗi không xác định khi phân tích đề.';
-      return res.status(500).json({
-        error: `Không thể phân tích tài liệu qua AI: ${message}`,
-      });
-    }
+  app.post('/api/parse-quiz', (req, res) => {
+    void parseQuizHandler(req as never, res as never);
   });
 
   app.post('/api/explain-question', (req, res) => {

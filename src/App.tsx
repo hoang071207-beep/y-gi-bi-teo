@@ -57,6 +57,11 @@ import {
 } from './utils/aiExplainCache';
 import { buildOptionsContext } from './utils/aiExplainFormat';
 import { mergeSeedItemsById } from './utils/seedMerge';
+import {
+  resolveMatchingAttemptResult,
+  shouldClearAttemptOnStartQuiz,
+} from './utils/quizSession';
+import { clearQuizDraft, loadAnyQuizDraft } from './utils/quizDraft';
 import { APP_VERSION } from './version';
 
 const STORAGE_KEYS = {
@@ -131,15 +136,65 @@ function loadInitialBackupMeta(
   return { trackingStartedAt: new Date().toISOString() };
 }
 
+const SESSION_TAB_KEY = 'tramony_active_tab_session_v1';
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
-  const [profile, setProfile] = useState<StudyProfile>(() => ({
-    ...INITIAL_STUDY_PROFILE,
-    ...loadFromStorage(STORAGE_KEYS.profile, INITIAL_STUDY_PROFILE),
-  }));
   const [quizzes, setQuizzes] = useState<QuizPack[]>(() =>
     loadFromStorage(STORAGE_KEYS.quizzes, SEED_QUIZZES)
   );
+  const [activeQuiz, setActiveQuiz] = useState<QuizPack | null>(() => {
+    const draft = loadAnyQuizDraft();
+    if (!draft) return null;
+    const savedList = loadFromStorage(STORAGE_KEYS.quizzes, SEED_QUIZZES);
+    return savedList.find((q) => q.id === draft.quizId) ?? null;
+  });
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    try {
+      const saved = window.sessionStorage.getItem(SESSION_TAB_KEY);
+      if (
+        saved === 'overview' ||
+        saved === 'studio' ||
+        saved === 'runner' ||
+        saved === 'clinic' ||
+        saved === 'flashcards'
+      ) {
+        return saved;
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+    return 'overview';
+  });
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(SESSION_TAB_KEY, activeTab);
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }, [activeTab]);
+
+  const [profile, setProfile] = useState<StudyProfile>(() => {
+    const merged: StudyProfile = {
+      ...INITIAL_STUDY_PROFILE,
+      ...loadFromStorage(STORAGE_KEYS.profile, INITIAL_STUDY_PROFILE),
+    };
+    const MIGRATION_KEY = 'tramony_default_ump_295_v1';
+    try {
+      if (!window.localStorage.getItem(MIGRATION_KEY)) {
+        if (merged.targetSchool === 'Đại học Y Hà Nội') {
+          merged.targetSchool = INITIAL_STUDY_PROFILE.targetSchool;
+        }
+        if (merged.targetScore === 28.5) {
+          merged.targetScore = INITIAL_STUDY_PROFILE.targetScore;
+        }
+        window.localStorage.setItem(MIGRATION_KEY, '1');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return merged;
+  });
   const [mistakes, setMistakes] = useState<MistakeCase[]>(() =>
     loadFromStorage(STORAGE_KEYS.mistakes, SEED_MISTAKES)
   );
@@ -166,7 +221,7 @@ export default function App() {
     )
   );
 
-  const [activeQuiz, setActiveQuiz] = useState<QuizPack | null>(null);
+  const [activeQuizResult, setActiveQuizResult] = useState<QuizAttemptResult | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
@@ -330,6 +385,7 @@ export default function App() {
     setQuizzes((prev) => [pack, ...prev]);
     if (startImmediately) {
       setActiveQuiz(pack);
+      setActiveQuizResult(null);
       setActiveTab('runner');
     } else {
       setActiveTab('overview');
@@ -340,17 +396,31 @@ export default function App() {
   const handleStartQuizById = (quizId: string) => {
     const found = quizzes.find((q) => q.id === quizId);
     if (!found) return;
+    if (
+      shouldClearAttemptOnStartQuiz({
+        currentQuizId: activeQuiz?.id ?? null,
+        nextQuizId: found.id,
+        savedResult: activeQuizResult,
+      })
+    ) {
+      setActiveQuizResult(null);
+    }
     setActiveQuiz(found);
     setActiveTab('runner');
   };
 
   const handleDeleteQuiz = (quizId: string) => {
+    clearQuizDraft(quizId);
     setQuizzes((prev) => prev.filter((q) => q.id !== quizId));
-    if (activeQuiz?.id === quizId) setActiveQuiz(null);
+    if (activeQuiz?.id === quizId) {
+      setActiveQuiz(null);
+      setActiveQuizResult(null);
+    }
   };
 
   const handleFinishAttempt = useCallback(
     (quiz: QuizPack, result: QuizAttemptResult) => {
+      setActiveQuizResult(result);
       const questionStats: QuestionAttemptStat[] = quiz.questions.map((q) => {
         const res = result.questionResults[q.id];
         return {
@@ -470,6 +540,7 @@ export default function App() {
       sourceType: 'clinic',
     };
     setActiveQuiz(clinicPack);
+    setActiveQuizResult(null);
     setActiveTab('runner');
   };
 
@@ -497,6 +568,7 @@ export default function App() {
       sourceType: 'clinic',
     };
     setActiveQuiz(quickPack);
+    setActiveQuizResult(null);
     setActiveTab('runner');
   };
 
@@ -699,6 +771,46 @@ export default function App() {
     setFlashcards((prev) => [...newCards, ...prev]);
     showToast(`Đã tạo ${newCards.length} thẻ ghi nhớ từ "${pack.title}".`);
   };
+
+  const handleCreateSingleFlashcard = useCallback(
+    (question: QuizQuestion, explanationText?: string) => {
+      const frontKey = question.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+      let back = '';
+      if (question.type === 'mcq') {
+        const rightOpt = question.options?.find((o) => o.label === question.correctOption);
+        back = `Đáp án ${question.correctOption}: ${rightOpt?.text ?? ''}`;
+      } else if (question.type === 'true_false') {
+        back =
+          question.subItems
+            ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
+            .join(' · ') ?? '';
+      } else {
+        back = `Đáp số: ${question.correctAnswerText ?? ''}`;
+      }
+      const explain = (explanationText ?? question.explanation ?? '').trim();
+      if (explain) back += `\n${explain}`;
+
+      setFlashcards((prev) => {
+        const exists = prev.some(
+          (c) => c.front.trim().toLowerCase().replace(/\s+/g, ' ') === frontKey
+        );
+        if (exists) return prev;
+        return [
+          {
+            id: `fc-q-${Date.now()}`,
+            subject: question.subject,
+            front: question.prompt,
+            back,
+            mastered: false,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev,
+        ];
+      });
+      showToast('Đã tạo 1 thẻ ghi nhớ mới từ câu hỏi & lời giải.');
+    },
+    []
+  );
 
   const handleToggleFlashcardMastered = (id: string) => {
     setFlashcards((prev) =>
@@ -951,11 +1063,14 @@ export default function App() {
             allQuizzes={quizzes}
             onSelectQuiz={handleStartQuizById}
             onFinishAttempt={handleFinishAttempt}
+            savedAttemptResult={resolveMatchingAttemptResult(activeQuiz, activeQuizResult)}
+            onClearAttemptResult={() => setActiveQuizResult(null)}
             onSaveToClinic={handleSaveToClinic}
             onRemoveFromClinic={handleRemoveFromClinic}
             onSaveManyToClinic={handleSaveManyToClinic}
             savedClinicQuestionIds={savedClinicQuestionIds}
             onExplainQuestion={handleExplainQuestion}
+            onCreateSingleFlashcard={handleCreateSingleFlashcard}
             onOpenStudio={() => setActiveTab('studio')}
             onBackToOverview={() => setActiveTab('overview')}
             persistedFlaggedIds={persistedFlaggedIds}

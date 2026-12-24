@@ -1,8 +1,8 @@
 import React from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Moon, Plus, Settings2, Sun } from 'lucide-react';
 import type { ThemeMode } from '../types/study';
-import { SPRING_SNAPPY } from './MotionPrimitives';
+import { ScrollProgressBar, SPRING_SNAPPY } from './MotionPrimitives';
 
 export type ActiveTab = 'overview' | 'studio' | 'runner' | 'clinic' | 'flashcards';
 
@@ -75,8 +75,10 @@ export const TopNav: React.FC<TopNavProps> = ({
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.9 }}
+            transition={SPRING_SNAPPY}
             onClick={onToggleTheme}
             aria-label={
               theme === 'dark'
@@ -84,14 +86,34 @@ export const TopNav: React.FC<TopNavProps> = ({
                 : 'Bật chế độ nền tối dịu mắt'
             }
             title={theme === 'dark' ? 'Nền sáng ấm' : 'Nền tối dịu mắt'}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
+            className="inline-flex h-9 w-9 items-center justify-center overflow-hidden rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
           >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4 text-[var(--color-amber-med)]" aria-hidden="true" />
-            ) : (
-              <Moon className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
+            <AnimatePresence mode="wait" initial={false}>
+              {theme === 'dark' ? (
+                <motion.span
+                  key="sun"
+                  initial={{ rotate: -90, opacity: 0, scale: 0.6 }}
+                  animate={{ rotate: 0, opacity: 1, scale: 1 }}
+                  exit={{ rotate: 90, opacity: 0, scale: 0.6 }}
+                  transition={{ duration: 0.22 }}
+                  className="inline-flex"
+                >
+                  <Sun className="h-4 w-4 text-[var(--color-amber-med)]" aria-hidden="true" />
+                </motion.span>
+              ) : (
+                <motion.span
+                  key="moon"
+                  initial={{ rotate: 90, opacity: 0, scale: 0.6 }}
+                  animate={{ rotate: 0, opacity: 1, scale: 1 }}
+                  exit={{ rotate: -90, opacity: 0, scale: 0.6 }}
+                  transition={{ duration: 0.22 }}
+                  className="inline-flex"
+                >
+                  <Moon className="h-4 w-4" aria-hidden="true" />
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </motion.button>
           <button
             type="button"
             onClick={onOpenSettings}
@@ -148,6 +170,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           );
         })}
       </nav>
+      <ScrollProgressBar />
     </header>
   );
 };

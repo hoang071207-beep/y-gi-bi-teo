@@ -67,6 +67,8 @@ export interface QuizAttemptResult {
   correctCount: number;
   totalCount: number;
   questionResults: Record<string, QuestionGradeResult>;
+  /** Snapshot of the user's submitted answers so per-question review stays intact across tab switches. */
+  answers?: Record<string, UserAnswer>;
 }
 
 export type MistakeDiagnosis =

@@ -30,6 +30,7 @@ import {
   CountUpNumber,
   EASE_SMOOTH,
   ScrollReveal,
+  SpotlightCard,
   WarmAuroraBackdrop,
 } from './MotionPrimitives';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -124,7 +125,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     onUpdateProfile({
       ...profile,
       studentName: draftName.trim() || 'Bác sĩ tương lai',
-      targetSchool: draftSchool.trim() || 'Đại học Y Hà Nội',
+      targetSchool:
+        draftSchool.trim() || 'Đại Học Y Dược Thành Phố Hồ Chí Minh',
       examDate: draftExamDate || profile.examDate,
       targetScore:
         !Number.isNaN(parsedScore) && parsedScore > 0 && parsedScore <= 30
@@ -383,7 +385,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         aria-label="Chỉ số ôn thi"
         className="grid grid-cols-2 gap-4 lg:grid-cols-4"
       >
-        <div className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+        <SpotlightCard className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
             <Calendar className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>Đếm ngược ngày thi</span>
@@ -398,9 +400,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <p className="mt-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
             Mục tiêu {profile.targetScore} điểm
           </p>
-        </div>
+        </SpotlightCard>
 
-        <div className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+        <SpotlightCard className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
             <BookOpen className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>Kho đề đã tạo</span>
@@ -415,9 +417,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
             Sẵn sàng làm bài ngay
           </p>
-        </div>
+        </SpotlightCard>
 
-        <div className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+        <SpotlightCard className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
             <Heart className="animate-heartbeat h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>Bệnh án lỗi sai</span>
@@ -432,9 +434,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <p className="mt-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
             {clinicStats.graduatedCount} ca đã xuất viện
           </p>
-        </div>
+        </SpotlightCard>
 
-        <div className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+        <SpotlightCard className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
             <Coffee className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>Ca trực đã xong</span>
@@ -449,7 +451,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <p className="mt-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
             {profile.totalFocusMinutes} phút tập trung
           </p>
-        </div>
+        </SpotlightCard>
       </section>
       </ScrollReveal>
 
