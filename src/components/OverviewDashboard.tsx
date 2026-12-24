@@ -26,7 +26,14 @@ import type {
 import { getDaysSince, shouldShowBackupReminder } from '../utils/backupReminder';
 import { getClinicStats } from '../utils/clinicLogic';
 import { computeB00Estimate, computeWeaknessAnalytics } from '../utils/weaknessAnalytics';
+import {
+  CountUpNumber,
+  EASE_SMOOTH,
+  ScrollReveal,
+  WarmAuroraBackdrop,
+} from './MotionPrimitives';
 import { PWAInstallButton } from './PWAInstallButton';
+import { motion } from 'motion/react';
 
 interface OverviewDashboardProps {
   profile: StudyProfile;
@@ -209,9 +216,15 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         </div>
       )}
 
-      {/* Hero Split */}
-      <section className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
-        <div className="flex flex-col justify-between rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-8 lg:col-span-7">
+      {/* Hero Split with Warm Ambient Aurora Backdrop */}
+      <section className="relative grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
+        <WarmAuroraBackdrop />
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, ease: EASE_SMOOTH }}
+          className="surface-elevated flex flex-col justify-between rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)]/95 p-6 backdrop-blur-[2px] sm:p-8 lg:col-span-7"
+        >
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -337,9 +350,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             </button>
             <PWAInstallButton />
           </div>
-        </div>
+        </motion.div>
 
-        <div className="group overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)] lg:col-span-5">
+        <motion.div
+          initial={{ opacity: 0, scale: 0.97 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.5, delay: 0.08, ease: EASE_SMOOTH }}
+          className="group overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)] lg:col-span-5"
+        >
           {!heroImgFailed ? (
             <img
               src={HERO_IMG}
@@ -356,10 +374,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               </p>
             </div>
           )}
-        </div>
+        </motion.div>
       </section>
 
-      {/* 4-Column KPI Strip */}
+      {/* 4-Column KPI Strip with Count-Up & Scroll Reveal */}
+      <ScrollReveal delay={0.05}>
       <section
         aria-label="Chỉ số ôn thi"
         className="grid grid-cols-2 gap-4 lg:grid-cols-4"
@@ -370,7 +389,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <span>Đếm ngược ngày thi</span>
           </div>
           <p className="mt-2 flex items-baseline gap-1.5 text-[var(--color-ink)]">
-            <span className="font-mono text-2xl font-semibold tabular-nums">{daysRemaining}</span>
+            <CountUpNumber
+              value={daysRemaining}
+              className="font-mono text-2xl font-semibold tabular-nums"
+            />
             <span className="text-base font-medium text-[var(--color-ink-muted)]">ngày</span>
           </p>
           <p className="mt-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
@@ -384,7 +406,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <span>Kho đề đã tạo</span>
           </div>
           <p className="mt-2 flex items-baseline gap-1.5 text-[var(--color-ink)]">
-            <span className="font-mono text-2xl font-semibold tabular-nums">{quizzes.length}</span>
+            <CountUpNumber
+              value={quizzes.length}
+              className="font-mono text-2xl font-semibold tabular-nums"
+            />
             <span className="text-base font-medium text-[var(--color-ink-muted)]">bộ đề</span>
           </p>
           <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
@@ -398,7 +423,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <span>Bệnh án lỗi sai</span>
           </div>
           <p className="mt-2 flex items-baseline gap-1.5 text-[var(--color-ink)]">
-            <span className="font-mono text-2xl font-semibold tabular-nums">{clinicStats.activeCount}</span>
+            <CountUpNumber
+              value={clinicStats.activeCount}
+              className="font-mono text-2xl font-semibold tabular-nums"
+            />
             <span className="text-base font-medium text-[var(--color-ink-muted)]">ca</span>
           </p>
           <p className="mt-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
@@ -406,13 +434,16 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
 
-        <div className="rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
+        <div className="card-interactive rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-ink-muted)]">
             <Coffee className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>Ca trực đã xong</span>
           </div>
           <p className="mt-2 flex items-baseline gap-1.5 text-[var(--color-ink)]">
-            <span className="font-mono text-2xl font-semibold tabular-nums">{profile.completedShifts}</span>
+            <CountUpNumber
+              value={profile.completedShifts}
+              className="font-mono text-2xl font-semibold tabular-nums"
+            />
             <span className="text-base font-medium text-[var(--color-ink-muted)]">ca</span>
           </p>
           <p className="mt-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
@@ -420,6 +451,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
       </section>
+      </ScrollReveal>
 
       {/* Bảng phân tích điểm yếu theo môn, dạng câu & chuyên đề */}
       <section
@@ -732,11 +764,63 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--color-border-warm)] pt-5">
-              <div
-                className="font-mono text-4xl font-semibold tracking-tight text-[var(--color-ink)] tabular-nums"
-                aria-live="off"
-              >
-                {formattedTimer}
+              <div className="flex items-center gap-3.5">
+                {/* Circular Breathing Progress Ring */}
+                <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
+                  {isShiftRunning && (
+                    <motion.span
+                      aria-hidden="true"
+                      animate={{ scale: [1, 1.24, 1], opacity: [0.28, 0.62, 0.28] }}
+                      transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+                      className="pointer-events-none absolute inset-0 rounded-full bg-[var(--color-rose-med)]/25 blur-[4px]"
+                    />
+                  )}
+                  <svg viewBox="0 0 48 48" className="h-12 w-12 -rotate-90" aria-hidden="true">
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r="19"
+                      fill="none"
+                      stroke="var(--color-border-warm)"
+                      strokeWidth="3.5"
+                    />
+                    <motion.circle
+                      cx="24"
+                      cy="24"
+                      r="19"
+                      fill="none"
+                      stroke="var(--color-rose-med)"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeDasharray={2 * Math.PI * 19}
+                      animate={{
+                        strokeDashoffset:
+                          2 *
+                          Math.PI *
+                          19 *
+                          Math.max(
+                            0,
+                            Math.min(1, shiftSecondsLeft / Math.max(1, shiftMinutes * 60))
+                          ),
+                      }}
+                      transition={{ duration: 0.6, ease: EASE_SMOOTH }}
+                    />
+                  </svg>
+                  <span
+                    className={`absolute h-2.5 w-2.5 rounded-full transition-colors ${
+                      isShiftRunning
+                        ? 'animate-heartbeat bg-[var(--color-rose-med)]'
+                        : 'bg-[var(--color-border-warm)]'
+                    }`}
+                  />
+                </div>
+
+                <div
+                  className="font-mono text-4xl font-semibold tracking-tight text-[var(--color-ink)] tabular-nums"
+                  aria-live="off"
+                >
+                  {formattedTimer}
+                </div>
               </div>
 
               <div className="flex items-center gap-2">
@@ -811,7 +895,16 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               </div>
             ) : (
               <ul className="mt-4 divide-y divide-[var(--color-border-warm)]">
-                {quizzes.map((quiz) => (
+                {quizzes.map((quiz) => {
+                  const subjectBadgeClass =
+                    quiz.subject === 'Sinh học'
+                      ? 'bg-[var(--color-sage-tint)] text-[var(--color-sage-med)]'
+                      : quiz.subject === 'Hóa học'
+                        ? 'bg-[var(--color-amber-tint)] text-[var(--color-amber-med)]'
+                        : quiz.subject === 'Toán học'
+                          ? 'bg-[var(--color-math-tint)] text-[var(--color-math-med)]'
+                          : 'bg-[var(--color-surface-soft)] text-[var(--color-ink-muted)]';
+                  return (
                   <li
                     key={quiz.id}
                     className="flex flex-wrap items-center justify-between gap-4 py-4 first:pt-2 last:pb-0"
@@ -820,11 +913,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       <h3 className="truncate text-base font-semibold text-[var(--color-ink)]">
                         {quiz.title}
                       </h3>
-                      <p className="mt-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
-                        {quiz.subject} · {quiz.questions.length} câu · {quiz.durationMinutes} phút
-                        {quiz.lastScoreOutOfTen !== undefined
-                          ? ` · Lần gần nhất ${quiz.lastScoreOutOfTen}/10`
-                          : ''}
+                      <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-ink-muted)] tabular-nums">
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${subjectBadgeClass}`}
+                        >
+                          {quiz.subject}
+                        </span>
+                        <span>
+                          · {quiz.questions.length} câu · {quiz.durationMinutes} phút
+                          {quiz.lastScoreOutOfTen !== undefined
+                            ? ` · Lần gần nhất ${quiz.lastScoreOutOfTen}/10`
+                            : ''}
+                        </span>
                       </p>
                     </div>
 
@@ -846,7 +946,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       </button>
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </div>

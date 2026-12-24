@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,8 +22,15 @@ import type {
   UserAnswer,
 } from '../types/study';
 import { gradeQuizAttempt, isQuestionAnswered } from '../utils/quizScoring';
+import { normalizePromptKey } from '../utils/clinicLogic';
 import { parseStructuredExplanation } from '../utils/aiExplainFormat';
 import { MathText } from './MathText';
+import {
+  CelebrationConfetti,
+  CountUpNumber,
+  EASE_SMOOTH,
+  SPRING_SNAPPY,
+} from './MotionPrimitives';
 
 interface QuizRunnerProps {
   activeQuiz: QuizPack | null;
@@ -35,6 +43,15 @@ interface QuizRunnerProps {
     diagnosis: MistakeDiagnosis;
     note: string;
   }) => void;
+  onRemoveFromClinic?: (question: QuizQuestion) => void;
+  onSaveManyToClinic?: (
+    items: Array<{
+      question: QuizQuestion;
+      userAnswerSummary: string;
+      diagnosis: MistakeDiagnosis;
+      note: string;
+    }>
+  ) => void;
   savedClinicQuestionIds: Set<string>;
   onExplainQuestion: (
     question: QuizQuestion,
@@ -60,6 +77,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   onSelectQuiz,
   onFinishAttempt,
   onSaveToClinic,
+  onRemoveFromClinic,
+  onSaveManyToClinic,
   savedClinicQuestionIds,
   onExplainQuestion,
   onOpenStudio,
@@ -70,6 +89,12 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   const [answers, setAnswers] = useState<Record<string, UserAnswer>>({});
   const [flaggedIds, setFlaggedIds] = useState<Set<string>>(new Set());
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [slideDir, setSlideDir] = useState<1 | -1>(1);
+
+  const goToQuestion = (nextIdx: number) => {
+    setSlideDir(nextIdx >= currentIndex ? 1 : -1);
+    setCurrentIndex(nextIdx);
+  };
   const [secondsLeft, setSecondsLeft] = useState(() =>
     activeQuiz ? Math.max(1, activeQuiz.durationMinutes) * 60 : 0
   );
@@ -258,10 +283,30 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   if (attemptResult) {
     const minsSpent = Math.floor(attemptResult.elapsedSeconds / 60);
     const secsSpent = attemptResult.elapsedSeconds % 60;
+    const unsavedWrongItems = activeQuiz.questions
+      .filter((q) => {
+        const qRes = attemptResult.questionResults[q.id];
+        const saved =
+          savedClinicQuestionIds.has(q.id) ||
+          savedClinicQuestionIds.has(normalizePromptKey(q));
+        return qRes && !qRes.isFullyCorrect && !saved;
+      })
+      .map((q) => ({
+        question: q,
+        userAnswerSummary: attemptResult.questionResults[q.id].userAnswerSummary,
+        diagnosis: 'Bị bẫy từ khóa' as MistakeDiagnosis,
+        note: '',
+      }));
 
     return (
       <div className="space-y-8">
-        <section className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-8">
+        <CelebrationConfetti trigger={attemptResult.scoreOutOfTen >= 8} />
+        <motion.section
+          initial={{ opacity: 0, y: 14, scale: 0.99 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.36, ease: EASE_SMOOTH }}
+          className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-8"
+        >
           <div className="flex flex-wrap items-start justify-between gap-6">
             <div className="space-y-2">
               <p className="text-sm font-medium text-[var(--color-rose-med)]">
@@ -282,17 +327,40 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               )}
             </div>
 
-            <div className="rounded-2xl bg-[var(--color-rose-tint)] px-6 py-4 text-center">
+            <motion.div
+              initial={{ scale: 0.82, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ ...SPRING_SNAPPY, delay: 0.12 }}
+              className="rounded-2xl bg-[var(--color-rose-tint)] px-6 py-4 text-center"
+            >
               <p className="text-xs font-medium text-[var(--color-rose-med)]">
                 Điểm thang 10
               </p>
               <p className="mt-1 font-mono text-4xl font-semibold text-[var(--color-rose-med)] tabular-nums">
-                {attemptResult.scoreOutOfTen}
+                <CountUpNumber value={attemptResult.scoreOutOfTen} decimals={2} durationMs={850} />
               </p>
-            </div>
+            </motion.div>
           </div>
 
           <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-[var(--color-border-warm)] pt-5">
+            {unsavedWrongItems.length > 0 && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.97 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => {
+                  if (onSaveManyToClinic) {
+                    onSaveManyToClinic(unsavedWrongItems);
+                  } else {
+                    for (const item of unsavedWrongItems) onSaveToClinic(item);
+                  }
+                }}
+                className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-sage-med)]/35 bg-[var(--color-sage-tint)] px-4 py-2 text-xs font-semibold text-[var(--color-sage-med)] transition-colors hover:opacity-90 whitespace-nowrap"
+              >
+                <Stethoscope className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Lưu tất cả câu sai ({unsavedWrongItems.length})</span>
+              </motion.button>
+            )}
             <button
               type="button"
               onClick={handleRetake}
@@ -309,7 +377,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               Về Tổng quan
             </button>
           </div>
-        </section>
+        </motion.section>
 
         {/* Detailed Question Review */}
         <section className="space-y-4">
@@ -319,7 +387,9 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
 
           {activeQuiz.questions.map((question, idx) => {
             const qRes = attemptResult.questionResults[question.id];
-            const isSaved = savedClinicQuestionIds.has(question.id);
+            const isSaved =
+              savedClinicQuestionIds.has(question.id) ||
+              savedClinicQuestionIds.has(normalizePromptKey(question));
             const isDraftOpen = clinicDraftId === question.id;
 
             return (
@@ -347,24 +417,137 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                   </div>
 
                   {isSaved ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--color-sage-med)]">
-                      <Heart className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Đã lưu vào Bệnh án</span>
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <motion.button
+                        key={`saved-${question.id}`}
+                        type="button"
+                        whileTap={{ scale: 0.94 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => {
+                          onRemoveFromClinic?.(question);
+                          if (clinicDraftId === question.id) {
+                            setClinicDraftId(null);
+                          }
+                        }}
+                        title="Bấm lần nữa để gỡ khỏi Bệnh án"
+                        aria-label="Đã lưu vào Bệnh án — bấm lần nữa để gỡ"
+                        className="group relative inline-flex items-center gap-1.5 overflow-visible rounded-lg border border-[var(--color-sage-med)]/30 bg-[var(--color-sage-tint)] px-2.5 py-1 text-xs font-semibold text-[var(--color-sage-med)] transition-colors hover:border-[var(--color-rose-med)]/45 hover:bg-[var(--color-rose-tint)] hover:text-[var(--color-rose-med)] whitespace-nowrap"
+                      >
+                        <motion.span
+                          aria-hidden="true"
+                          initial={{ scale: 0.75, opacity: 0.7 }}
+                          animate={{ scale: 1.75, opacity: 0 }}
+                          transition={{ duration: 0.55, ease: EASE_SMOOTH }}
+                          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--color-sage-med)]"
+                        />
+                        <motion.span
+                          initial={{ scale: 0.5 }}
+                          animate={{ scale: [0.5, 1.35, 1] }}
+                          transition={{ duration: 0.36, ease: EASE_SMOOTH }}
+                          className="inline-flex"
+                        >
+                          <Heart className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        </motion.span>
+                        <span className="group-hover:hidden">Đã lưu vào Bệnh án</span>
+                        <span className="hidden group-hover:inline">Bấm để gỡ khỏi Bệnh án</span>
+                      </motion.button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClinicDraftId(isDraftOpen ? null : question.id);
+                          setClinicNote('');
+                        }}
+                        className="rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)] whitespace-nowrap"
+                      >
+                        {isDraftOpen ? 'Đóng ghi chú' : '+ Lý do / Ghi chú'}
+                      </button>
+                    </div>
                   ) : (
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={{ scale: 0.96 }}
+                      transition={SPRING_SNAPPY}
                       onClick={() => {
-                        setClinicDraftId(isDraftOpen ? null : question.id);
-                        setClinicNote('');
+                        onSaveToClinic({
+                          question,
+                          userAnswerSummary: qRes.userAnswerSummary,
+                          diagnosis: 'Bị bẫy từ khóa',
+                          note: '',
+                        });
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-1.5 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-1.5 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:border-[var(--color-rose-med)]/45 hover:bg-[var(--color-rose-tint)] hover:text-[var(--color-rose-med)] whitespace-nowrap"
                     >
                       <Stethoscope className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
                       <span>Lưu vào Bệnh án</span>
-                    </button>
+                    </motion.button>
                   )}
                 </div>
+
+                {/* Inline diagnosis/note editor directly under header (never hidden at bottom!) */}
+                <AnimatePresence initial={false}>
+                  {isDraftOpen && (
+                    <motion.form
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.18, ease: EASE_SMOOTH }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        onSaveToClinic({
+                          question,
+                          userAnswerSummary: qRes.userAnswerSummary,
+                          diagnosis: clinicDiagnosis,
+                          note: clinicNote,
+                        });
+                        setClinicDraftId(null);
+                        setClinicNote('');
+                      }}
+                      className="mt-3 space-y-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-4"
+                    >
+                      <p className="text-xs font-semibold text-[var(--color-ink)]">
+                        Cập nhật chẩn đoán &amp; ghi chú cho câu này
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {DIAGNOSES.map((diag) => (
+                          <button
+                            key={diag}
+                            type="button"
+                            onClick={() => setClinicDiagnosis(diag)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                              clinicDiagnosis === diag
+                                ? 'bg-[var(--color-rose-med)] text-white'
+                                : 'bg-[var(--color-surface)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                            }`}
+                          >
+                            {diag}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={clinicNote}
+                        onChange={(e) => setClinicNote(e.target.value)}
+                        placeholder="Ghi chú nhanh mẹo tránh bẫy (không bắt buộc)..."
+                        className="w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-ink)]"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          className="rounded-lg bg-[var(--color-rose-med)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)]"
+                        >
+                          Lưu chẩn đoán
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setClinicDraftId(null)}
+                          className="px-3 py-1.5 text-xs font-medium text-[var(--color-ink-muted)]"
+                        >
+                          Đóng
+                        </button>
+                      </div>
+                    </motion.form>
+                  )}
+                </AnimatePresence>
 
                 <p className="mt-3 text-base font-medium text-[var(--color-ink)] break-words">
                   <MathText text={question.prompt} />
@@ -585,65 +768,6 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     )}
                   </div>
                 )}
-
-                {isDraftOpen && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      onSaveToClinic({
-                        question,
-                        userAnswerSummary: qRes.userAnswerSummary,
-                        diagnosis: clinicDiagnosis,
-                        note: clinicNote,
-                      });
-                      setClinicDraftId(null);
-                      setClinicNote('');
-                    }}
-                    className="mt-4 space-y-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-4"
-                  >
-                    <p className="text-xs font-semibold text-[var(--color-ink)]">
-                      Ghi bệnh án cho câu này
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      {DIAGNOSES.map((diag) => (
-                        <button
-                          key={diag}
-                          type="button"
-                          onClick={() => setClinicDiagnosis(diag)}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                            clinicDiagnosis === diag
-                              ? 'bg-[var(--color-rose-med)] text-white'
-                              : 'bg-[var(--color-surface)] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
-                          }`}
-                        >
-                          {diag}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      type="text"
-                      value={clinicNote}
-                      onChange={(e) => setClinicNote(e.target.value)}
-                      placeholder="Ghi chú nhanh mẹo tránh bẫy (không bắt buộc)..."
-                      className="w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-ink)]"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="submit"
-                        className="rounded-lg bg-[var(--color-rose-med)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)]"
-                      >
-                        Xác nhận nhập bệnh án
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setClinicDraftId(null)}
-                        className="px-3 py-1.5 text-xs font-medium text-[var(--color-ink-muted)]"
-                      >
-                        Hủy
-                      </button>
-                    </div>
-                  </form>
-                )}
               </div>
             );
           })}
@@ -664,8 +788,9 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Test Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-6 py-4">
+      {/* Test Header Bar + Live Progress Bar */}
+      <div className="overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)]">
+      <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4">
         <div>
           <h1 className="font-display text-xl font-semibold text-[var(--color-ink)]">
             {activeQuiz.title}
@@ -680,19 +805,43 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
             <Clock className="h-4 w-4 text-[var(--color-rose-med)]" aria-hidden="true" />
             <span>{formattedTime}</span>
           </div>
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.97 }}
+            transition={SPRING_SNAPPY}
             onClick={handleSubmitTest}
             className="rounded-lg bg-[var(--color-rose-med)] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
           >
             Nộp bài
-          </button>
+          </motion.button>
         </div>
+      </div>
+      <div className="h-1 w-full bg-[var(--color-surface-soft)]">
+        <motion.div
+          className="h-full bg-[var(--color-rose-med)]"
+          initial={false}
+          animate={{
+            width: `${Math.round(
+              (answeredCount / Math.max(1, activeQuiz.questions.length)) * 100
+            )}%`,
+          }}
+          transition={SPRING_SNAPPY}
+        />
+      </div>
       </div>
 
       {/* Main Stage + Question Palette */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-8 lg:col-span-8">
+        <div className="surface-elevated overflow-hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6 sm:p-8 lg:col-span-8">
+          <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={currentQuestion.id}
+            initial={{ opacity: 0, x: slideDir * 22 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: slideDir * -22 }}
+            transition={{ duration: 0.2, ease: EASE_SMOOTH }}
+          >
           <div className="flex items-center justify-between gap-3 border-b border-[var(--color-border-warm)] pb-4">
             <p className="text-xs font-semibold text-[var(--color-rose-med)] tabular-nums">
               Câu {currentIndex + 1} / {activeQuiz.questions.length} ·{' '}
@@ -733,11 +882,13 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                   currentAnswer?.type === 'mcq' &&
                   currentAnswer.selectedOption === opt.label;
                 return (
-                  <button
+                  <motion.button
                     key={`${currentQuestion.id}-${opt.label}-${optIdx}`}
                     type="button"
                     role="radio"
                     aria-checked={isSelected}
+                    whileTap={{ scale: 0.985 }}
+                    transition={SPRING_SNAPPY}
                     onClick={() => selectMcqOption(currentQuestion.id, opt.label)}
                     className={`flex w-full items-start gap-3.5 rounded-xl border p-4 text-left text-sm transition-colors ${
                       isSelected
@@ -757,7 +908,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     <span className="pt-0.5 leading-relaxed min-w-0 break-words">
                       <MathText text={opt.text} />
                     </span>
-                  </button>
+                  </motion.button>
                 );
               })}
             </div>
@@ -838,13 +989,15 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               />
             </div>
           )}
+          </motion.div>
+          </AnimatePresence>
 
           {/* Navigation Footer */}
           <div className="mt-8 flex items-center justify-between border-t border-[var(--color-border-warm)] pt-5">
             <button
               type="button"
               disabled={currentIndex === 0}
-              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+              onClick={() => goToQuestion(Math.max(0, currentIndex - 1))}
               className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] disabled:opacity-40 whitespace-nowrap"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -855,9 +1008,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  setCurrentIndex((i) =>
-                    Math.min(activeQuiz.questions.length - 1, i + 1)
-                  )
+                  goToQuestion(Math.min(activeQuiz.questions.length - 1, currentIndex + 1))
                 }
                 className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-ink)] px-4 py-2 text-xs font-semibold text-[var(--color-canvas)] hover:opacity-90 whitespace-nowrap"
               >
@@ -895,7 +1046,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                 <button
                   key={q.id}
                   type="button"
-                  onClick={() => setCurrentIndex(idx)}
+                  onClick={() => goToQuestion(idx)}
                   aria-label={`Câu ${idx + 1}${answered ? ' - Đã làm' : ' - Chưa làm'}${flagged ? ' - Đã đánh dấu' : ''}`}
                   className={`relative flex h-10 items-center justify-center rounded-lg font-mono text-xs font-semibold transition-colors tabular-nums ${
                     isCurrent

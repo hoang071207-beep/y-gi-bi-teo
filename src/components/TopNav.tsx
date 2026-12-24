@@ -1,6 +1,8 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import { Moon, Plus, Settings2, Sun } from 'lucide-react';
 import type { ThemeMode } from '../types/study';
+import { SPRING_SNAPPY } from './MotionPrimitives';
 
 export type ActiveTab = 'overview' | 'studio' | 'runner' | 'clinic' | 'flashcards';
 
@@ -60,9 +62,11 @@ export const TopNav: React.FC<TopNavProps> = ({
               >
                 {item.label}
                 {isActive && (
-                  <span
+                  <motion.span
+                    layoutId="active-nav-underline"
+                    transition={SPRING_SNAPPY}
                     aria-hidden="true"
-                    className="absolute inset-x-0 -bottom-[15px] h-0.5 bg-[var(--color-rose-med)]"
+                    className="absolute inset-x-0 -bottom-[15px] h-0.5 rounded-full bg-[var(--color-rose-med)]"
                   />
                 )}
               </button>
@@ -97,15 +101,18 @@ export const TopNav: React.FC<TopNavProps> = ({
           >
             <Settings2 className="h-4 w-4" aria-hidden="true" />
           </button>
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.97 }}
+            transition={SPRING_SNAPPY}
             onClick={onPrimaryCreate}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-rose-med)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-rose-med)] sm:gap-2 sm:px-4 sm:text-sm"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span className="sm:hidden">Tạo đề</span>
             <span className="hidden sm:inline">Tạo bài test mới</span>
-          </button>
+          </motion.button>
         </div>
       </div>
 
@@ -122,13 +129,21 @@ export const TopNav: React.FC<TopNavProps> = ({
               type="button"
               onClick={() => onSelectTab(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              className={`relative rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                 isActive
-                  ? 'bg-[var(--color-rose-tint)] text-[var(--color-rose-med)]'
+                  ? 'text-[var(--color-rose-med)]'
                   : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
               }`}
             >
-              {item.label}
+              {isActive && (
+                <motion.span
+                  layoutId="active-nav-mobile-pill"
+                  transition={SPRING_SNAPPY}
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-md bg-[var(--color-rose-tint)]"
+                />
+              )}
+              <span className="relative z-10">{item.label}</span>
             </button>
           );
         })}

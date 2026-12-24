@@ -18,6 +18,8 @@
   --color-sage-tint: #eef7f2;
   --color-amber-med: #b45309;
   --color-amber-tint: #fef6e7;
+  --color-math-med: #2563eb;
+  --color-math-tint: #eff6ff;
 }
 
 html.dark {
@@ -27,14 +29,16 @@ html.dark {
   --color-surface-soft: #2c231f;
   --color-border-warm: #3f322c;
   --color-ink: #f3eae2;
-  --color-ink-muted: #bba99e;
-  --color-rose-med: #cc596f;
-  --color-rose-med-hover: #da6b80;
-  --color-rose-tint: #352024;
-  --color-sage-med: #469b70;
+  --color-ink-muted: #c2b0a5;
+  --color-rose-med: #e27288;
+  --color-rose-med-hover: #ee869a;
+  --color-rose-tint: #382127;
+  --color-sage-med: #54b282;
   --color-sage-tint: #1d2f26;
-  --color-amber-med: #e0a643;
+  --color-amber-med: #eab354;
   --color-amber-tint: #332718;
+  --color-math-med: #60a5fa;
+  --color-math-tint: #1b283b;
 }
 
 @layer base {
@@ -229,6 +233,60 @@ html.dark {
 .eq-bar-3 { height: 8px;  animation-duration: 0.68s; animation-delay: 260ms; }
 .eq-bar-4 { height: 12px; animation-duration: 0.85s; animation-delay: 90ms; }
 
+@keyframes vinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pillGlowPulse {
+  0%, 100% {
+    box-shadow: 0 6px 20px -6px color-mix(in srgb, var(--color-rose-med) 34%, transparent),
+                0 0 0 2px color-mix(in srgb, var(--color-rose-med) 22%, transparent);
+  }
+  50% {
+    box-shadow: 0 8px 26px -4px color-mix(in srgb, var(--color-rose-med) 52%, transparent),
+                0 0 0 4px color-mix(in srgb, var(--color-rose-med) 30%, transparent);
+  }
+}
+
+@keyframes marqueeScroll {
+  0%, 18% {
+    transform: translateX(0%);
+  }
+  72%, 85% {
+    transform: translateX(-42%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
+
+.animate-vinyl-spin {
+  animation: vinylSpin 5.5s linear infinite;
+}
+
+.animate-pill-glow {
+  animation: pillGlowPulse 2.8s ease-in-out infinite;
+}
+
+.animate-marquee {
+  display: inline-block;
+  white-space: nowrap;
+  animation: marqueeScroll 8.5s ease-in-out infinite;
+}
+
+.surface-elevated {
+  box-shadow: 0 1px 2px rgba(44, 34, 30, 0.04), 0 12px 32px -18px rgba(44, 34, 30, 0.14);
+}
+
+html.dark .surface-elevated {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 14px 34px -18px rgba(0, 0, 0, 0.55);
+}
+
 .card-interactive {
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
               border-color 220ms ease,
@@ -239,6 +297,77 @@ html.dark {
   transform: translateY(-2px);
   border-color: color-mix(in srgb, var(--color-rose-med) 38%, var(--color-border-warm));
   box-shadow: 0 10px 24px -14px color-mix(in srgb, var(--color-rose-med) 28%, transparent);
+}
+
+/* Warm Ambient Aurora Glow (Overview Hero backdrop) */
+@keyframes auroraDriftA {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(32px, -18px, 0) scale(1.08);
+  }
+}
+
+@keyframes auroraDriftB {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-28px, 16px, 0) scale(1.06);
+  }
+}
+
+.aurora-blob {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(56px);
+  opacity: 0.42;
+  will-change: transform;
+}
+
+html.dark .aurora-blob {
+  opacity: 0.24;
+}
+
+.aurora-blob-1 {
+  top: -60px;
+  left: -40px;
+  width: 340px;
+  height: 260px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--color-rose-med) 45%, transparent), transparent 72%);
+  animation: auroraDriftA 11s ease-in-out infinite;
+}
+
+.aurora-blob-2 {
+  top: -20px;
+  right: 8%;
+  width: 300px;
+  height: 240px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--color-amber-med) 34%, transparent), transparent 72%);
+  animation: auroraDriftB 13s ease-in-out infinite;
+}
+
+.aurora-blob-3 {
+  bottom: -40px;
+  left: 36%;
+  width: 280px;
+  height: 200px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--color-sage-med) 28%, transparent), transparent 72%);
+  animation: auroraDriftA 15s ease-in-out infinite reverse;
+}
+
+.perspective-1200 {
+  perspective: 1200px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   Download,
@@ -18,6 +19,7 @@ import type {
 } from '../types/study';
 import { getDaysSince } from '../utils/backupReminder';
 import { APP_VERSION } from '../version';
+import { SPRING_SNAPPY } from './MotionPrimitives';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -96,8 +98,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
-
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     const parsedScore = Number(targetScore.replace(',', '.'));
@@ -151,16 +151,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     : 'Chưa từng xuất file sao lưu';
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="settings-modal-title"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6">
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="settings-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-modal-title"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            key="settings-panel"
+            initial={{ opacity: 0, y: 24, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 18, scale: 0.97 }}
+            transition={SPRING_SNAPPY}
+            className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6"
+          >
         <div className="flex items-center justify-between gap-4 border-b border-[var(--color-border-warm)] pb-4">
           <div>
             <h2
@@ -490,7 +504,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </section>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

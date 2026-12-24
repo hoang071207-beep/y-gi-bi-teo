@@ -9,7 +9,7 @@ import type {
 const REVIEW_INTERVAL_HOURS = [24, 72, 168]; // 1 -> 3 -> 7 days
 export const GRADUATION_STREAK = 3;
 
-function normalizePromptKey(q: Pick<QuizQuestion, 'subject' | 'prompt'>): string {
+export function normalizePromptKey(q: Pick<QuizQuestion, 'subject' | 'prompt'>): string {
   return `${q.subject}|${q.prompt.trim().toLowerCase().replace(/\s+/g, ' ')}`;
 }
 

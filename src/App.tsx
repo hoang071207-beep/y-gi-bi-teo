@@ -1,13 +1,26 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { ChillMiniPlayer } from './components/ChillMiniPlayer';
-import { FlashcardStudio } from './components/FlashcardStudio';
-import { MistakeClinic } from './components/MistakeClinic';
+import { EASE_SMOOTH } from './components/MotionPrimitives';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OverviewDashboard } from './components/OverviewDashboard';
-import { QuizDropStudio } from './components/QuizDropStudio';
-import { QuizRunner } from './components/QuizRunner';
-import { SettingsModal } from './components/SettingsModal';
 import { TopNav, type ActiveTab } from './components/TopNav';
+
+const FlashcardStudio = lazy(() =>
+  import('./components/FlashcardStudio').then((m) => ({ default: m.FlashcardStudio }))
+);
+const MistakeClinic = lazy(() =>
+  import('./components/MistakeClinic').then((m) => ({ default: m.MistakeClinic }))
+);
+const QuizDropStudio = lazy(() =>
+  import('./components/QuizDropStudio').then((m) => ({ default: m.QuizDropStudio }))
+);
+const QuizRunner = lazy(() =>
+  import('./components/QuizRunner').then((m) => ({ default: m.QuizRunner }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 import {
   INITIAL_STUDY_PROFILE,
   SEED_FLASHCARDS,
@@ -33,6 +46,7 @@ import type {
   ThemeMode,
 } from './types/study';
 import {
+  normalizePromptKey,
   recordMistakeReview,
   selectQuickClinicQuestions,
   upsertMistakeCase,
@@ -298,10 +312,14 @@ export default function App() {
     }, 3500);
   }, []);
 
-  const savedClinicQuestionIds = useMemo(
-    () => new Set(mistakes.map((m) => m.question.id)),
-    [mistakes]
-  );
+  const savedClinicQuestionIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of mistakes) {
+      set.add(m.question.id);
+      set.add(normalizePromptKey(m.question));
+    }
+    return set;
+  }, [mistakes]);
 
   const persistedFlaggedIds = useMemo(
     () => new Set(flaggedQuestions.map((f) => f.question.id)),
@@ -399,6 +417,35 @@ export default function App() {
   }) => {
     setMistakes((prev) => upsertMistakeCase(prev, params));
     showToast('Đã lưu câu hỏi vào Bệnh án lỗi sai.');
+  };
+
+  const handleRemoveFromClinic = (question: QuizQuestion) => {
+    const key = normalizePromptKey(question);
+    setMistakes((prev) =>
+      prev.filter(
+        (m) => m.question.id !== question.id && normalizePromptKey(m.question) !== key
+      )
+    );
+    showToast('Đã gỡ câu hỏi khỏi Bệnh án lỗi sai.');
+  };
+
+  const handleSaveManyToClinic = (
+    items: Array<{
+      question: QuizQuestion;
+      userAnswerSummary: string;
+      diagnosis: MistakeDiagnosis;
+      note: string;
+    }>
+  ) => {
+    if (items.length === 0) return;
+    setMistakes((prev) => {
+      let next = prev;
+      for (const item of items) {
+        next = upsertMistakeCase(next, item);
+      }
+      return next;
+    });
+    showToast(`Đã lưu ${items.length} câu cần xem lại vào Bệnh án lỗi sai.`);
   };
 
   const handleReviewClinicCase = (caseId: string, passed: boolean) => {
@@ -790,6 +837,7 @@ export default function App() {
   };
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]">
       <TopNav
         activeTab={activeTab}
@@ -829,20 +877,41 @@ export default function App() {
         </div>
       )}
 
-      {toastMsg && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="animate-toast-slide mx-auto mt-4 max-w-[1200px] px-4 sm:px-6"
-        >
-          <div className="rounded-xl border border-[var(--color-sage-med)]/30 bg-[var(--color-sage-tint)] px-4 py-2.5 text-sm font-medium text-[var(--color-sage-med)]">
-            {toastMsg}
-          </div>
-        </div>
-      )}
+      <AnimatePresence>
+        {toastMsg && (
+          <motion.div
+            key="app-toast"
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, y: -14, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.96 }}
+            transition={{ duration: 0.22, ease: EASE_SMOOTH }}
+            className="pointer-events-none fixed inset-x-0 top-4 z-50 flex justify-center px-4"
+          >
+            <div className="pointer-events-auto rounded-full border border-[var(--color-sage-med)]/35 bg-[var(--color-surface)]/95 px-4 py-2 text-xs font-semibold text-[var(--color-sage-med)] shadow-lg backdrop-blur-md sm:text-sm">
+              {toastMsg}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <main className="mx-auto max-w-[1200px] px-4 pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:px-6">
-        <div key={activeTab} className="animate-page-enter">
+        <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={activeTab}
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={{ duration: 0.24, ease: EASE_SMOOTH }}
+        >
+        <Suspense
+          fallback={
+            <div className="flex min-h-[260px] items-center justify-center rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-8 text-sm text-[var(--color-ink-muted)]">
+              Đang tải không gian học...
+            </div>
+          }
+        >
         {activeTab === 'overview' && (
           <OverviewDashboard
             profile={profile}
@@ -883,6 +952,8 @@ export default function App() {
             onSelectQuiz={handleStartQuizById}
             onFinishAttempt={handleFinishAttempt}
             onSaveToClinic={handleSaveToClinic}
+            onRemoveFromClinic={handleRemoveFromClinic}
+            onSaveManyToClinic={handleSaveManyToClinic}
             savedClinicQuestionIds={savedClinicQuestionIds}
             onExplainQuestion={handleExplainQuestion}
             onOpenStudio={() => setActiveTab('studio')}
@@ -917,13 +988,16 @@ export default function App() {
             onDeleteFlashcard={handleDeleteFlashcard}
           />
         )}
-        </div>
+        </Suspense>
+        </motion.div>
+        </AnimatePresence>
       </main>
 
       <OfflineIndicator />
       <ChillMiniPlayer shiftRunning={isShiftRunning} />
 
-      <SettingsModal
+      <Suspense fallback={null}>
+        <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         profile={profile}
@@ -938,6 +1012,8 @@ export default function App() {
         backupMeta={backupMeta}
         onExportBackup={handleExportBackup}
       />
+      </Suspense>
     </div>
+    </MotionConfig>
   );
 }

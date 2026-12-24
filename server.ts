@@ -131,9 +131,19 @@ async function startServer() {
   app.use(express.json({ limit: '20mb' }));
 
   app.get('/api/health', (_req, res) => {
+    const hasGeminiKey = Boolean(
+      process.env.GEMINI_API_KEY?.trim() || process.env.GEMINI_API_KEYS?.trim()
+    );
+    const hasFallbackProviders = Boolean(
+      process.env.GROQ_API_KEY?.trim() ||
+        process.env.OPENROUTER_API_KEY?.trim() ||
+        process.env.CEREBRAS_API_KEY?.trim() ||
+        process.env.MISTRAL_API_KEY?.trim()
+    );
     res.json({
       ok: true,
-      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+      hasGeminiKey,
+      hasAnyAiKey: hasGeminiKey || hasFallbackProviders,
       requiresPasscode: Boolean(process.env.APP_PASSCODE?.trim()),
     });
   });
@@ -146,7 +156,7 @@ async function startServer() {
   app.post('/api/parse-quiz', async (req, res) => {
     if (!guardAiRoute(req, res)) return;
 
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       return res.status(503).json({
         error:

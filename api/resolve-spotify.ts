@@ -178,7 +178,13 @@ async function fetchSpotifyOEmbedFallback(shareUrl: string): Promise<{
   };
 }
 
-async function searchYouTubeVideoId(query: string): Promise<string | null> {
+interface YouTubeSearchResult {
+  videoId: string;
+  title: string;
+  channel: string;
+}
+
+async function searchYouTubeResults(query: string, limit = 6): Promise<YouTubeSearchResult[]> {
   try {
     const res = await fetch(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
@@ -191,13 +197,54 @@ async function searchYouTubeVideoId(query: string): Promise<string | null> {
         signal: AbortSignal.timeout(9000),
       }
     );
-    if (!res.ok) return null;
+    if (!res.ok) return [];
     const html = await res.text();
-    const match = html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-    return match?.[1] ?? null;
+    const results: YouTubeSearchResult[] = [];
+    const seen = new Set<string>();
+
+    // Extract structured videoRenderer objects from ytInitialData
+    const rendererRegex =
+      /"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})"[\s\S]*?"title":\{"runs":\[\{"text":"((?:\\.|[^"\\])+)"\}[\s\S]*?"ownerText":\{"runs":\[\{"text":"((?:\\.|[^"\\])+)"\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = rendererRegex.exec(html)) !== null) {
+      const videoId = m[1];
+      if (!videoId || seen.has(videoId)) continue;
+      seen.add(videoId);
+      const unescapeJson = (s: string) => {
+        try {
+          return JSON.parse(`"${s}"`) as string;
+        } catch {
+          return s;
+        }
+      };
+      results.push({
+        videoId,
+        title: unescapeJson(m[2]),
+        channel: unescapeJson(m[3]),
+      });
+      if (results.length >= limit) break;
+    }
+
+    // Fallback to bare videoId matches if regex missed any
+    if (results.length === 0) {
+      const bare = [...html.matchAll(/"videoId":"([a-zA-Z0-9_-]{11})"/g)];
+      for (const bm of bare) {
+        const videoId = bm[1];
+        if (!videoId || seen.has(videoId)) continue;
+        seen.add(videoId);
+        results.push({ videoId, title: query, channel: 'YouTube' });
+        if (results.length >= limit) break;
+      }
+    }
+    return results;
   } catch {
-    return null;
+    return [];
   }
+}
+
+async function searchYouTubeVideoIds(query: string, limit = 4): Promise<string[]> {
+  const results = await searchYouTubeResults(query, limit);
+  return results.map((r) => r.videoId);
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -219,12 +266,22 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     shareUrl?: string;
     type?: string;
     trackQuery?: string;
+    youtubeSearchQuery?: string;
   };
+
+  // Direct YouTube song search (for YouTube tab search bar)
+  if (body.youtubeSearchQuery?.trim()) {
+    const results = await searchYouTubeResults(body.youtubeSearchQuery.trim(), 6);
+    return res.status(200).json({ results });
+  }
 
   // On-demand single track resolution (used when switching Next/Prev inside a Spotify playlist)
   if (body.trackQuery?.trim()) {
-    const youtubeVideoId = await searchYouTubeVideoId(`${body.trackQuery.trim()} official audio`);
-    return res.status(200).json({ youtubeVideoId });
+    const youtubeVideoIds = await searchYouTubeVideoIds(`${body.trackQuery.trim()} audio lyrics`);
+    return res.status(200).json({
+      youtubeVideoId: youtubeVideoIds[0] ?? null,
+      youtubeVideoIds,
+    });
   }
 
   const shareUrl = body.shareUrl?.trim() ?? '';
@@ -241,10 +298,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   const firstTrack = meta.tracks[0];
   const firstQuery = firstTrack
-    ? [firstTrack.title, firstTrack.artist, 'official audio'].filter(Boolean).join(' ')
-    : `${meta.title} official audio`;
+    ? [firstTrack.title, firstTrack.artist, 'audio lyrics'].filter(Boolean).join(' ')
+    : `${meta.title} audio`;
 
-  const firstVideoId = await searchYouTubeVideoId(firstQuery);
+  const firstVideoIds = await searchYouTubeVideoIds(firstQuery);
+  const firstVideoId = firstVideoIds[0] ?? null;
   if (firstTrack) {
     firstTrack.youtubeVideoId = firstVideoId;
   }
@@ -254,6 +312,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     subtitle: meta.subtitle,
     thumbnailUrl: meta.thumbnailUrl,
     youtubeVideoId: firstVideoId,
+    youtubeVideoIds: firstVideoIds,
     tracks: meta.tracks,
   });
 }

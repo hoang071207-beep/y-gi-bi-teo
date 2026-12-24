@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -12,6 +13,7 @@ import {
 import type { FlashcardItem, QuizPack, Subject } from '../types/study';
 import { parseBulkFlashcards } from '../utils/flashcardParser';
 import { MathText } from './MathText';
+import { EASE_SMOOTH, SPRING_GENTLE } from './MotionPrimitives';
 
 interface FlashcardStudioProps {
   flashcards: FlashcardItem[];
@@ -56,6 +58,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
   const [newBack, setNewBack] = useState('');
   const [bulkText, setBulkText] = useState('');
   const [selectedQuizId, setSelectedQuizId] = useState(quizzes[0]?.id ?? '');
+  const [slideDir, setSlideDir] = useState<1 | -1>(1);
 
   const parsedBulk = useMemo(
     () => parseBulkFlashcards(bulkText, newSubject),
@@ -393,7 +396,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
         </div>
       ) : (
         <div className="mx-auto max-w-2xl space-y-5">
-          <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-8">
+          <div className="surface-elevated rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-8">
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs font-medium text-[var(--color-ink-muted)] tabular-nums">
                 {currentCard.subject} · Thẻ {safeIndex + 1} / {filteredCards.length} ·{' '}
@@ -409,25 +412,63 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIsFlipped((f) => !f)}
-              className="mt-5 flex min-h-[210px] w-full flex-col items-center justify-center rounded-xl bg-[var(--color-surface-soft)] px-6 py-8 text-center transition-colors hover:bg-[var(--color-border-warm)]/45 focus-visible:outline-2 focus-visible:outline-[var(--color-rose-med)]"
-            >
-              <p className="text-xs font-semibold text-[var(--color-rose-med)]">
-                {isFlipped ? 'Đáp án & Mẹo ghi nhớ' : 'Câu hỏi / Khái niệm (Bấm để lật thẻ)'}
-              </p>
-              <p className="mt-3 max-w-xl w-full break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
-                <MathText text={isFlipped ? currentCard.back : currentCard.front} />
-              </p>
-            </button>
+            <div className="perspective-1200 mt-5">
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={currentCard.id}
+                  initial={{ opacity: 0, x: slideDir * 22 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: slideDir * -22 }}
+                  transition={{ duration: 0.22, ease: EASE_SMOOTH }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIsFlipped((f) => !f)}
+                    aria-pressed={isFlipped}
+                    className="block w-full text-left focus-visible:outline-2 focus-visible:outline-[var(--color-rose-med)] rounded-xl"
+                  >
+                    <motion.div
+                      animate={{ rotateY: isFlipped ? 180 : 0 }}
+                      transition={SPRING_GENTLE}
+                      className="preserve-3d relative grid min-h-[220px] w-full"
+                    >
+                      {/* Front Face */}
+                      <div className="backface-hidden col-start-1 row-start-1 flex flex-col items-center justify-center rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)] px-6 py-8 text-center transition-colors hover:border-[var(--color-rose-med)]/35">
+                        <p className="text-xs font-semibold text-[var(--color-rose-med)]">
+                          Câu hỏi / Khái niệm (Bấm để lật thẻ)
+                        </p>
+                        <p className="mt-3 max-w-xl w-full break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
+                          <MathText text={currentCard.front} />
+                        </p>
+                      </div>
+
+                      {/* Back Face */}
+                      <div
+                        style={{ transform: 'rotateY(180deg)' }}
+                        className="backface-hidden col-start-1 row-start-1 flex flex-col items-center justify-center rounded-xl border border-[var(--color-sage-med)]/30 bg-[var(--color-sage-tint)] px-6 py-8 text-center"
+                      >
+                        <p className="text-xs font-semibold text-[var(--color-sage-med)]">
+                          Đáp án &amp; Mẹo ghi nhớ
+                        </p>
+                        <p className="mt-3 max-w-xl w-full break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
+                          <MathText text={currentCard.back} />
+                        </p>
+                      </div>
+                    </motion.div>
+                  </button>
+                </motion.div>
+              </AnimatePresence>
+            </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={safeIndex === 0}
-                  onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+                  onClick={() => {
+                    setSlideDir(-1);
+                    setCurrentIndex((i) => Math.max(0, i - 1));
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3.5 py-2 text-xs font-semibold text-[var(--color-ink)] disabled:opacity-40 whitespace-nowrap"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -436,9 +477,10 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                 <button
                   type="button"
                   disabled={safeIndex >= filteredCards.length - 1}
-                  onClick={() =>
-                    setCurrentIndex((i) => Math.min(filteredCards.length - 1, i + 1))
-                  }
+                  onClick={() => {
+                    setSlideDir(1);
+                    setCurrentIndex((i) => Math.min(filteredCards.length - 1, i + 1));
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3.5 py-2 text-xs font-semibold text-[var(--color-ink)] disabled:opacity-40 whitespace-nowrap"
                 >
                   <span>Sau</span>
