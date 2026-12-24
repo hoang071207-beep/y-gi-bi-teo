@@ -28,7 +28,6 @@ export default function handler(req: ApiRequest, res: ApiResponse) {
     ok: true,
     hasGeminiKey,
     hasAnyAiKey: hasGeminiKey || hasFallbackProviders,
-    requiresPasscode: Boolean(process.env.APP_PASSCODE?.trim()),
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   });
 }

@@ -1,6 +1,42 @@
 interface ApiRequest {
   method?: string;
+  headers?: Record<string, string | string[] | undefined>;
   body?: unknown;
+  socket?: { remoteAddress?: string };
+}
+
+const RATE_LIMIT_MAX = 60;
+const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function getHeader(req: ApiRequest, name: string): string | undefined {
+  const val = req.headers?.[name.toLowerCase()];
+  return Array.isArray(val) ? val[0] : val;
+}
+
+function consumeRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const existing = rateBuckets.get(key);
+  if (!existing || now >= existing.resetAt) {
+    if (!existing && rateBuckets.size >= 5000) {
+      const oldest = rateBuckets.keys().next().value;
+      if (oldest !== undefined) rateBuckets.delete(oldest);
+    }
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return { allowed: true, retryAfterSeconds: Math.ceil(RATE_LIMIT_WINDOW_MS / 1000) };
+  }
+  if (existing.count >= RATE_LIMIT_MAX) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+    };
+  }
+  existing.count += 1;
+  return {
+    allowed: true,
+    retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+  };
 }
 
 interface ApiResponse {
@@ -202,25 +238,27 @@ async function searchYouTubeResults(query: string, limit = 6): Promise<YouTubeSe
     const results: YouTubeSearchResult[] = [];
     const seen = new Set<string>();
 
-    // Extract structured videoRenderer objects from ytInitialData
-    const rendererRegex =
-      /"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})"[\s\S]*?"title":\{"runs":\[\{"text":"((?:\\.|[^"\\])+)"\}[\s\S]*?"ownerText":\{"runs":\[\{"text":"((?:\\.|[^"\\])+)"\}/g;
-    let m: RegExpExecArray | null;
-    while ((m = rendererRegex.exec(html)) !== null) {
-      const videoId = m[1];
-      if (!videoId || seen.has(videoId)) continue;
+    // Extract structured videoRenderer objects safely without backtracking across large HTML
+    const unescapeJson = (s: string) => {
+      try {
+        return JSON.parse(`"${s}"`) as string;
+      } catch {
+        return s;
+      }
+    };
+    const chunks = html.split('"videoRenderer":');
+    for (let i = 1; i < chunks.length; i++) {
+      const slice = chunks[i].slice(0, 3500);
+      const idMatch = slice.match(/\{"videoId":"([a-zA-Z0-9_-]{11})"/);
+      const titleMatch = slice.match(/"title":\{"runs":\[\{"text":"((?:\\.|[^"\\])+)"\}/);
+      const ownerMatch = slice.match(/"ownerText":\{"runs":\[\{"text":"((?:\\.|[^"\\])+)"\}/);
+      const videoId = idMatch?.[1];
+      if (!videoId || !titleMatch?.[1] || seen.has(videoId)) continue;
       seen.add(videoId);
-      const unescapeJson = (s: string) => {
-        try {
-          return JSON.parse(`"${s}"`) as string;
-        } catch {
-          return s;
-        }
-      };
       results.push({
         videoId,
-        title: unescapeJson(m[2]),
-        channel: unescapeJson(m[3]),
+        title: unescapeJson(titleMatch[1]),
+        channel: ownerMatch?.[1] ? unescapeJson(ownerMatch[1]) : 'YouTube',
       });
       if (results.length >= limit) break;
     }
@@ -248,71 +286,99 @@ async function searchYouTubeVideoIds(query: string, limit = 4): Promise<string[]
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  let rawBody = req.body;
-  if (typeof rawBody === 'string') {
-    try {
-      rawBody = JSON.parse(rawBody);
-    } catch {
-      return res.status(400).json({ error: 'Dữ liệu gửi lên không đúng định dạng JSON.' });
+  try {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return res.status(405).json({ error: 'Method not allowed' });
     }
-  }
 
-  const body = (rawBody ?? {}) as {
-    shareUrl?: string;
-    type?: string;
-    trackQuery?: string;
-    youtubeSearchQuery?: string;
-  };
+    const clientIp =
+      getHeader(req, 'x-real-ip')?.trim() ||
+      getHeader(req, 'x-vercel-forwarded-for')?.split(',')[0]?.trim() ||
+      getHeader(req, 'x-forwarded-for')?.split(',')[0]?.trim() ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    const rate = consumeRateLimit(clientIp);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Bạn thao tác tìm nhạc hơi nhanh, vui lòng thử lại sau ít phút nhé.',
+      });
+    }
 
-  // Direct YouTube song search (for YouTube tab search bar)
-  if (body.youtubeSearchQuery?.trim()) {
-    const results = await searchYouTubeResults(body.youtubeSearchQuery.trim(), 6);
-    return res.status(200).json({ results });
-  }
+    let rawBody = req.body;
+    if (typeof rawBody === 'string') {
+      try {
+        rawBody = JSON.parse(rawBody);
+      } catch {
+        return res.status(400).json({ error: 'Dữ liệu gửi lên không đúng định dạng JSON.' });
+      }
+    }
 
-  // On-demand single track resolution (used when switching Next/Prev inside a Spotify playlist)
-  if (body.trackQuery?.trim()) {
-    const youtubeVideoIds = await searchYouTubeVideoIds(`${body.trackQuery.trim()} audio lyrics`);
+    const body = (rawBody ?? {}) as {
+      shareUrl?: string;
+      type?: string;
+      trackQuery?: string;
+      youtubeSearchQuery?: string;
+    };
+
+    // Direct YouTube song search (for YouTube tab search bar)
+    const youtubeSearchQuery =
+      typeof body.youtubeSearchQuery === 'string'
+        ? body.youtubeSearchQuery.trim().slice(0, 120)
+        : '';
+    if (youtubeSearchQuery) {
+      const results = await searchYouTubeResults(youtubeSearchQuery, 6);
+      return res.status(200).json({ results });
+    }
+
+    // On-demand single track resolution (used when switching Next/Prev inside a Spotify playlist)
+    const trackQuery =
+      typeof body.trackQuery === 'string' ? body.trackQuery.trim().slice(0, 160) : '';
+    if (trackQuery) {
+      const youtubeVideoIds = await searchYouTubeVideoIds(`${trackQuery} audio lyrics`);
+      return res.status(200).json({
+        youtubeVideoId: youtubeVideoIds[0] ?? null,
+        youtubeVideoIds,
+      });
+    }
+
+    const shareUrl = typeof body.shareUrl === 'string' ? body.shareUrl.trim() : '';
+    const parsed = shareUrl ? parseSpotifyTypeAndId(shareUrl) : null;
+    if (!shareUrl.startsWith('https://open.spotify.com/') || !parsed) {
+      return res.status(400).json({ error: 'Link Spotify không hợp lệ.' });
+    }
+
+    const canonicalShareUrl = `https://open.spotify.com/${parsed.type}/${parsed.id}`;
+    const embedMeta = await fetchSpotifyEmbedData(parsed.type, parsed.id);
+    const meta =
+      embedMeta && embedMeta.tracks.length > 0
+        ? embedMeta
+        : await fetchSpotifyOEmbedFallback(canonicalShareUrl);
+
+    const firstTrack = meta.tracks[0];
+    const firstQuery = firstTrack
+      ? [firstTrack.title, firstTrack.artist, 'audio lyrics'].filter(Boolean).join(' ')
+      : `${meta.title} audio`;
+
+    const firstVideoIds = await searchYouTubeVideoIds(firstQuery);
+    const firstVideoId = firstVideoIds[0] ?? null;
+    if (firstTrack) {
+      firstTrack.youtubeVideoId = firstVideoId;
+    }
+
     return res.status(200).json({
-      youtubeVideoId: youtubeVideoIds[0] ?? null,
-      youtubeVideoIds,
+      title: meta.title,
+      subtitle: meta.subtitle,
+      thumbnailUrl: meta.thumbnailUrl,
+      youtubeVideoId: firstVideoId,
+      youtubeVideoIds: firstVideoIds,
+      tracks: meta.tracks,
+    });
+  } catch (err) {
+    console.error('resolve-spotify error:', err);
+    return res.status(500).json({
+      error: 'Không xử lý được yêu cầu tìm nhạc lúc này. Vui lòng thử lại.',
     });
   }
-
-  const shareUrl = body.shareUrl?.trim() ?? '';
-  if (!shareUrl.startsWith('https://open.spotify.com/')) {
-    return res.status(400).json({ error: 'Link Spotify không hợp lệ.' });
-  }
-
-  const parsed = parseSpotifyTypeAndId(shareUrl);
-  const embedMeta = parsed ? await fetchSpotifyEmbedData(parsed.type, parsed.id) : null;
-  const meta =
-    embedMeta && embedMeta.tracks.length > 0
-      ? embedMeta
-      : await fetchSpotifyOEmbedFallback(shareUrl);
-
-  const firstTrack = meta.tracks[0];
-  const firstQuery = firstTrack
-    ? [firstTrack.title, firstTrack.artist, 'audio lyrics'].filter(Boolean).join(' ')
-    : `${meta.title} audio`;
-
-  const firstVideoIds = await searchYouTubeVideoIds(firstQuery);
-  const firstVideoId = firstVideoIds[0] ?? null;
-  if (firstTrack) {
-    firstTrack.youtubeVideoId = firstVideoId;
-  }
-
-  return res.status(200).json({
-    title: meta.title,
-    subtitle: meta.subtitle,
-    thumbnailUrl: meta.thumbnailUrl,
-    youtubeVideoId: firstVideoId,
-    youtubeVideoIds: firstVideoIds,
-    tracks: meta.tracks,
-  });
 }

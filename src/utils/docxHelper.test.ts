@@ -40,3 +40,46 @@ test('extracts horizontal and vertical answer-key tables from Word HTML', () => 
   assert.equal(parsed.questions[0].correctOption, 'A');
   assert.equal(parsed.questions[1].correctOption, 'B');
 });
+
+test('ignores bolded labels when all four options are bold', () => {
+  const html = `
+    <p>Câu 1: Chất nào là kim loại?</p>
+    <p><strong>A.</strong> Natri <strong>B.</strong> Clo <strong>C.</strong> Lưu huỳnh <strong>D.</strong> Brom</p>
+    <p>Câu 2: Đơn phân của ADN?</p>
+    <p>A. Nucleotide</p><p><strong>B. Amino acid</strong></p><p>C. Glucose</p><p>D. Glycerol</p>
+  `;
+  const text = preprocessDocxHtml(html);
+  assert.ok(!text.includes('*A.'));
+  assert.ok(!text.includes('*D.'));
+  assert.ok(text.includes('*B. Amino acid'));
+});
+
+test('keeps data tables in the middle of an exam as plain text', () => {
+  const html = `
+    <p>Câu 1: Cho bảng số liệu:</p>
+    <table>
+      <tr><td>1</td><td>0,5</td></tr>
+      <tr><td>2</td><td>1,5</td></tr>
+    </table>
+    <p>A. 1</p><p>B. 2</p><p>C. 3</p><p>D. 4</p>
+    <p>Câu 2: Tiếp theo?</p>
+    <p>A. a</p><p>B. b</p><p>C. c</p><p>D. d</p>
+  `;
+  const text = preprocessDocxHtml(html);
+  assert.ok(!text.includes('BẢNG ĐÁP ÁN'));
+  assert.equal(parseQuizText(text, 'x').questions.length, 2);
+});
+
+test('prioritizes highlighted (<mark>) option over all-bold labels in Word HTML', () => {
+  const html = `
+    <p>Câu 1: Monome tạo nên tinh bột là:</p>
+    <p><strong>A. Fructose</strong></p>
+    <p><strong><mark>B. alpha-glucose</mark></strong></p>
+    <p><strong>C. beta-glucose</strong></p>
+    <p><strong>D. Saccharose</strong></p>
+  `;
+  const text = preprocessDocxHtml(html);
+  const parsed = parseQuizText(text, 'Word Highlight');
+  assert.equal(parsed.questions.length, 1);
+  assert.equal(parsed.questions[0].correctOption, 'B');
+});

@@ -103,6 +103,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const [draftSchool, setDraftSchool] = useState(profile.targetSchool);
   const [draftExamDate, setDraftExamDate] = useState(profile.examDate);
   const [draftScore, setDraftScore] = useState(String(profile.targetScore));
+  const [shiftDraft, setShiftDraft] = useState(String(shiftMinutes));
+  const [showAllHistory, setShowAllHistory] = useState(false);
 
   // Encouragement note state
   const [noteIndex, setNoteIndex] = useState(0);
@@ -112,12 +114,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const [newNoteCategory, setNewNoteCategory] =
     useState<EncouragementNote['category']>('Động viên');
 
+  // Sync draft only when editor isn't actively open (avoids wiping user edits if shift completes in background)
   useEffect(() => {
+    if (isEditingGoal) return;
     setDraftName(profile.studentName);
     setDraftSchool(profile.targetSchool);
     setDraftExamDate(profile.examDate);
     setDraftScore(String(profile.targetScore));
-  }, [profile]);
+  }, [isEditingGoal, profile]);
+
+  useEffect(() => {
+    setShiftDraft(String(shiftMinutes));
+  }, [shiftMinutes]);
 
   const handleSaveGoal = (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,12 +157,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     setNoteIndex(0);
   };
 
-  const daysRemaining = Math.max(
-    0,
-    Math.ceil(
-      (new Date(profile.examDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
-    )
-  );
+  const targetExamMs = Date.parse(profile.examDate);
+  const daysRemaining = Number.isFinite(targetExamMs)
+    ? Math.max(0, Math.ceil((targetExamMs - Date.now()) / (1000 * 60 * 60 * 24)))
+    : 0;
   const clinicStats = getClinicStats(mistakes);
   const currentNote = notes[noteIndex % Math.max(notes.length, 1)];
   const weaknessReport = useMemo(
@@ -743,15 +749,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     type="number"
                     min={1}
                     max={180}
-                    value={shiftMinutes}
+                    value={shiftDraft}
                     onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (!Number.isNaN(val) && val >= 1 && val <= 180) {
+                      const raw = e.target.value;
+                      setShiftDraft(raw);
+                      const val = Number(raw);
+                      if (raw !== '' && !Number.isNaN(val) && val >= 1 && val <= 180) {
                         onChangeShiftMinutes(val);
                       }
                     }}
+                    onBlur={() => setShiftDraft(String(shiftMinutes))}
                     aria-label="Số phút ca trực tùy chỉnh"
-                    className="w-12 bg-transparent text-center font-mono text-xs font-semibold text-[var(--color-ink)] tabular-nums focus:outline-none"
+                    className="w-12 bg-transparent text-center font-mono text-base font-semibold text-[var(--color-ink)] tabular-nums focus:outline-none sm:text-xs"
                   />
                   <button
                     type="button"
@@ -1104,8 +1113,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 Chưa có lượt nộp bài nào. Hoàn thành một bài kiểm tra để xem biểu đồ điểm tại đây.
               </p>
             ) : (
+              <>
               <ul className="mt-4 divide-y divide-[var(--color-border-warm)]">
-                {scoreHistory.slice(0, 4).map((entry) => (
+                {(showAllHistory ? scoreHistory : scoreHistory.slice(0, 4)).map((entry) => (
                   <li
                     key={entry.id}
                     className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
@@ -1124,6 +1134,16 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   </li>
                 ))}
               </ul>
+              {scoreHistory.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllHistory((v) => !v)}
+                  className="mt-3 text-xs font-semibold text-[var(--color-rose-med)] hover:underline"
+                >
+                  {showAllHistory ? 'Thu gọn' : `Xem thêm (${scoreHistory.length} lượt)`}
+                </button>
+              )}
+              </>
             )}
           </div>
 

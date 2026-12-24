@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
@@ -17,7 +17,9 @@ import type {
   StudyProfile,
   ThemeMode,
 } from '../types/study';
+import { AI_EXPLAIN_CACHE_KEY } from '../utils/aiExplainCache';
 import { getDaysSince } from '../utils/backupReminder';
+import { getStoredUserAiKeys, setStoredUserAiKeys } from '../utils/aiKeyStorage';
 import { APP_VERSION } from '../version';
 import { SPRING_SNAPPY } from './MotionPrimitives';
 
@@ -68,6 +70,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [targetScore, setTargetScore] = useState(String(profile.targetScore));
   const [examDate, setExamDate] = useState(profile.examDate);
   const [profileSavedFlash, setProfileSavedFlash] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [userGeminiKeyDraft, setUserGeminiKeyDraft] = useState(
+    () => getStoredUserAiKeys().geminiKey
+  );
+  const [userGroqKeyDraft, setUserGroqKeyDraft] = useState(
+    () => getStoredUserAiKeys().groqKey
+  );
+  const [userOpenRouterKeyDraft, setUserOpenRouterKeyDraft] = useState(
+    () => getStoredUserAiKeys().openRouterKey
+  );
+  const [keysSavedFlash, setKeysSavedFlash] = useState(false);
+  const [cacheClearedFlash, setCacheClearedFlash] = useState(false);
+  const flashTimerRef = useRef<number | null>(null);
+  const keysFlashTimerRef = useRef<number | null>(null);
+  const wasOpenRef = useRef(false);
 
   const [newNoteText, setNewNoteText] = useState('');
   const [newNoteAuthor, setNewNoteAuthor] = useState('Người đồng hành');
@@ -80,14 +97,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [editNoteCategory, setEditNoteCategory] =
     useState<EncouragementNote['category']>('Động viên');
 
+  // Reset draft fields ONLY when modal transitions from closed -> open (prevents background shift completion wiping user input)
   useEffect(() => {
-    if (!isOpen) return;
-    setStudentName(profile.studentName);
-    setTargetSchool(profile.targetSchool);
-    setTargetScore(String(profile.targetScore));
-    setExamDate(profile.examDate);
-    setProfileSavedFlash(false);
+    if (isOpen && !wasOpenRef.current) {
+      setStudentName(profile.studentName);
+      setTargetSchool(profile.targetSchool);
+      setTargetScore(String(profile.targetScore));
+      setExamDate(profile.examDate);
+      const storedKeys = getStoredUserAiKeys();
+      setUserGeminiKeyDraft(storedKeys.geminiKey);
+      setUserGroqKeyDraft(storedKeys.groqKey);
+      setUserOpenRouterKeyDraft(storedKeys.openRouterKey);
+      setProfileSavedFlash(false);
+      setKeysSavedFlash(false);
+      setProfileError(null);
+      setCacheClearedFlash(false);
+    }
+    wasOpenRef.current = isOpen;
   }, [isOpen, profile]);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+      if (keysFlashTimerRef.current !== null) {
+        window.clearTimeout(keysFlashTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -101,19 +139,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     const parsedScore = Number(targetScore.replace(',', '.'));
+    if (Number.isNaN(parsedScore) || parsedScore <= 0 || parsedScore > 30) {
+      setProfileError('Điểm mục tiêu phải nằm trong khoảng từ 0.1 đến 30.0.');
+      setProfileSavedFlash(false);
+      return;
+    }
+    setProfileError(null);
+    setStoredUserAiKeys({
+      geminiKey: userGeminiKeyDraft,
+      groqKey: userGroqKeyDraft,
+      openRouterKey: userOpenRouterKeyDraft,
+    });
     onUpdateProfile({
       ...profile,
       studentName: studentName.trim() || 'Bác sĩ tương lai',
       targetSchool:
         targetSchool.trim() || 'Đại Học Y Dược Thành Phố Hồ Chí Minh',
       examDate: examDate || '2027-06-26',
-      targetScore:
-        !Number.isNaN(parsedScore) && parsedScore > 0 && parsedScore <= 30
-          ? Number(parsedScore.toFixed(2))
-          : profile.targetScore,
+      targetScore: Number(parsedScore.toFixed(2)),
     });
     setProfileSavedFlash(true);
-    window.setTimeout(() => setProfileSavedFlash(false), 2000);
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setProfileSavedFlash(false), 2000);
+  };
+
+  const handleSaveUserAiKeys = () => {
+    setStoredUserAiKeys({
+      geminiKey: userGeminiKeyDraft,
+      groqKey: userGroqKeyDraft,
+      openRouterKey: userOpenRouterKeyDraft,
+    });
+    setKeysSavedFlash(true);
+    if (keysFlashTimerRef.current !== null) {
+      window.clearTimeout(keysFlashTimerRef.current);
+    }
+    keysFlashTimerRef.current = window.setTimeout(() => setKeysSavedFlash(false), 2000);
   };
 
   const handleAddNewNote = (e: React.FormEvent) => {
@@ -294,7 +354,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </label>
 
               <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
-                Ngày thi dự kiến (THPT 2027)
+                Ngày thi dự kiến
                 <input
                   type="date"
                   value={examDate}
@@ -302,6 +362,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-ink)]"
                 />
               </label>
+
+              {profileError && (
+                <p className="text-xs font-medium text-[var(--color-rose-med)] sm:col-span-2">
+                  {profileError}
+                </p>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 sm:col-span-2">
                 <button
@@ -326,6 +392,99 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
             </form>
+
+            {/* Kept outside <form> with type="text" + WebkitTextSecurity so browser password managers never autofill dots */}
+            <div className="space-y-2.5 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-[var(--color-ink)]">
+                    API Key AI cá nhân (tùy chọn, miễn phí)
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[var(--color-ink-muted)]">
+                    Chỉ lưu cục bộ trên trình duyệt của bạn. Nếu để trống, app dùng khóa mặc định trên máy chủ; nếu nhập, app ưu tiên dùng khóa riêng trước rồi tự xoay vòng khi hết lượt.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveUserAiKeys}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--color-sage-med)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-95 whitespace-nowrap"
+                >
+                  {keysSavedFlash ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Đã lưu khóa</span>
+                    </>
+                  ) : (
+                    <span>Lưu khóa</span>
+                  )}
+                </button>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <label className="block text-[11px] font-medium text-[var(--color-ink-muted)]">
+                  Gemini API Key
+                  <input
+                    type="text"
+                    name="tramony_custom_gemini_key"
+                    autoComplete="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
+                    value={userGeminiKeyDraft}
+                    onChange={(e) => setUserGeminiKeyDraft(e.target.value)}
+                    placeholder="AIza... hoặc AQ..."
+                    style={
+                      userGeminiKeyDraft
+                        ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties)
+                        : undefined
+                    }
+                    className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs font-mono text-[var(--color-ink)]"
+                  />
+                </label>
+                <label className="block text-[11px] font-medium text-[var(--color-ink-muted)]">
+                  Groq API Key
+                  <input
+                    type="text"
+                    name="tramony_custom_groq_key"
+                    autoComplete="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
+                    value={userGroqKeyDraft}
+                    onChange={(e) => setUserGroqKeyDraft(e.target.value)}
+                    placeholder="gsk_..."
+                    style={
+                      userGroqKeyDraft
+                        ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties)
+                        : undefined
+                    }
+                    className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs font-mono text-[var(--color-ink)]"
+                  />
+                </label>
+                <label className="block text-[11px] font-medium text-[var(--color-ink-muted)]">
+                  OpenRouter API Key
+                  <input
+                    type="text"
+                    name="tramony_custom_openrouter_key"
+                    autoComplete="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
+                    value={userOpenRouterKeyDraft}
+                    onChange={(e) => setUserOpenRouterKeyDraft(e.target.value)}
+                    placeholder="sk-or-v1-..."
+                    style={
+                      userOpenRouterKeyDraft
+                        ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties)
+                        : undefined
+                    }
+                    className="mt-1 w-full rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-3 py-2 text-xs font-mono text-[var(--color-ink)]"
+                  />
+                </label>
+              </div>
+            </div>
           </section>
 
           {/* Manage Encouragement Notes ("Đơn thuốc tinh thần") */}
@@ -495,14 +654,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Trạm Ôn Y v{APP_VERSION}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onExportBackup}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Xuất sao lưu (.json)</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.localStorage.removeItem(AI_EXPLAIN_CACHE_KEY);
+                    setCacheClearedFlash(true);
+                  } catch {
+                    // Ignore
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-xs font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] whitespace-nowrap"
+              >
+                <span>{cacheClearedFlash ? 'Đã dọn bộ nhớ AI' : 'Xóa cache lời giải AI'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onExportBackup}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Xuất sao lưu (.json)</span>
+              </button>
+            </div>
           </section>
         </div>
           </motion.div>

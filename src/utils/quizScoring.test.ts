@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateTrueFalsePoints,
+  gradeQuestion,
   gradeQuizAttempt,
   isShortAnswerMatch,
   shuffleQuizQuestions,
@@ -146,4 +147,40 @@ test('shuffles MCQ options while preserving the right answer label mapping', () 
     (o) => o.label === shuffled[0].correctOption
   );
   assert.equal(matchedOption?.text, 'Đáp án đúng');
+});
+
+test('decimal with 3 fractional digits and extra units are graded correctly', () => {
+  assert.equal(isShortAnswerMatch('0,125', '125'), false);
+  assert.equal(isShortAnswerMatch('0,125', '0.125'), true);
+  assert.equal(isShortAnswerMatch('1,500', '1.5'), true);
+  assert.equal(isShortAnswerMatch('1.000.000', '1000000'), true);
+  assert.equal(isShortAnswerMatch('5 kg', '5'), true);
+  assert.equal(isShortAnswerMatch('10 m/s', '10'), true);
+  assert.equal(isShortAnswerMatch('10 mg', '10'), true);
+  assert.equal(isShortAnswerMatch('0,5 mol/l', '0,5'), true);
+  assert.equal(isShortAnswerMatch('25 °C', '25'), true);
+  assert.equal(isShortAnswerMatch('2 atm', '2'), true);
+  assert.equal(isShortAnswerMatch('50 Hz', '50'), true);
+  assert.equal(isShortAnswerMatch('3 kJ', '3'), true);
+});
+
+test('gradeQuestion marks MCQ with unset correctOption as incorrect with Chưa cập nhật', () => {
+  const result = gradeQuestion(
+    {
+      id: 'q-missing',
+      type: 'mcq',
+      subject: 'Sinh học',
+      prompt: 'Câu chưa có đáp án?',
+      options: [
+        { label: 'A', text: 'Một' },
+        { label: 'B', text: 'Hai' },
+      ],
+      answerMissing: true,
+    },
+    { type: 'mcq', selectedOption: 'A' },
+    'thpt_2025'
+  );
+  assert.equal(result.isFullyCorrect, false);
+  assert.equal(result.earnedPoints, 0);
+  assert.equal(result.correctAnswerSummary, 'Chưa cập nhật');
 });

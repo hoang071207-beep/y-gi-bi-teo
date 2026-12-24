@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Share, Smartphone } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -6,9 +6,16 @@ export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  if (isInstalled) {
-    return null;
-  }
+  useEffect(() => {
+    if (!showIOSGuide) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowIOSGuide(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showIOSGuide]);
+
+  if (isInstalled) return null;
 
   if (isInstallable) {
     return (
@@ -40,9 +47,13 @@ export const PWAInstallButton: React.FC = () => {
             role="dialog"
             aria-modal="true"
             aria-labelledby="ios-pwa-title"
+            onClick={() => setShowIOSGuide(false)}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
           >
-            <div className="w-full max-w-sm rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6"
+            >
               <h3
                 id="ios-pwa-title"
                 className="font-display text-lg font-semibold text-[var(--color-ink)]"

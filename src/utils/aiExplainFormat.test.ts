@@ -56,3 +56,9 @@ Chúc bạn học tốt nhé!`;
   assert.equal(sections[1].label, 'Loại trừ đáp án sai');
   assert.equal(sections[2].label, 'Mẹo nhớ nhanh');
 });
+
+test('sanitizeAiExplanation drops unclosed <think> blocks and orphan </think>', () => {
+  assert.equal(sanitizeAiExplanation('Đáp án: A <think>suy nghĩ dở dang'), 'Đáp án: A');
+  assert.equal(sanitizeAiExplanation('<think>đang nghĩ mãi mãi'), '');
+  assert.equal(sanitizeAiExplanation('lý luận nội bộ</think>Đáp án: B'), 'Đáp án: B');
+});

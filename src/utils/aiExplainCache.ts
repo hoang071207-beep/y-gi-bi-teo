@@ -56,7 +56,7 @@ export function getCachedAiExplanation(
     question,
     correctAnswerSummary
   );
-  return map[idKey] ?? map[contentKey];
+  return map[contentKey] ?? map[idKey];
 }
 
 export function setCachedAiExplanation(

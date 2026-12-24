@@ -14,7 +14,34 @@ export type ScoringMode = 'thpt_2025' | 'uniform';
 const LABELS: OptionLabel[] = ['A', 'B', 'C', 'D'];
 
 const UNIT_SUFFIX_REGEX =
-  /(?:gam|mol|lít|lit|ml|nm|mm|cm|dm|km|phút|giây|độ|g|l|m|s|h|%)$/i;
+  /(?:gam|mol\/l|mol|lít|lit|ml|nm|mm|cm|dm|km|kg|mg|kj|atm|hz|m\/s|°c|phút|giây|độ|g|l|m|s|h|%)$/i;
+
+/**
+ * Possible numeric readings of an already cleaned (lowercase, no spaces, units stripped) token.
+ * A single group of exactly 3 digits after a separator ("1.000", "1,500") is ambiguous
+ * (thousands vs decimal), unless the integer part starts with 0 ("0,125" is always decimal).
+ */
+function numericCandidates(cleaned: string): number[] {
+  const out: number[] = [];
+  const push = (text: string) => {
+    if (!/^-?\d+(\.\d+)?$/.test(text)) return;
+    const n = Number(text);
+    if (!Number.isNaN(n)) out.push(n);
+  };
+  if (/^-?\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
+    const intPart = cleaned.replace(/^-/, '').split(/[.,]/)[0];
+    const groups = cleaned.split(/[.,]/).length - 1;
+    if (intPart.startsWith('0')) {
+      push(cleaned.replace(/,/g, '.'));
+    } else {
+      push(cleaned.replace(/[.,]/g, ''));
+      if (groups === 1) push(cleaned.replace(/,/g, '.'));
+    }
+  } else {
+    push(cleaned.replace(/,/g, '.'));
+  }
+  return out;
+}
 
 export function normalizeShortAnswer(value: string): string {
   let cleaned = value
@@ -26,9 +53,12 @@ export function normalizeShortAnswer(value: string): string {
   // Strip common trailing units (e.g. "8,2 gam" -> "8,2", "30%" -> "30")
   cleaned = cleaned.replace(UNIT_SUFFIX_REGEX, '');
 
-  // Handle thousand separators like "1.000", "1,000", "1.000.000"
+  // Thousand separators like "1.000", "1,000", "1.000.000" (but "0,125" stays decimal)
   if (/^-?\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
-    return cleaned.replace(/[.,]/g, '');
+    const intPart = cleaned.replace(/^-/, '').split(/[.,]/)[0];
+    if (!intPart.startsWith('0')) {
+      return cleaned.replace(/[.,]/g, '');
+    }
   }
 
   return cleaned.replace(/,/g, '.');
@@ -44,14 +74,17 @@ export function isShortAnswerMatch(userText: string, expectedText: string): bool
   if (!normUser || !normExpected) return false;
   if (normUser === normExpected) return true;
 
-  const numUser = Number(normUser);
-  const numExpected = Number(normExpected);
-  if (!Number.isNaN(numUser) && !Number.isNaN(numExpected)) {
-    return Math.abs(numUser - numExpected) <= 1e-4;
-  }
-  return false;
+  const clean = (t: string) =>
+    t
+      .trim()
+      .toLowerCase()
+      .replace(/[\u2212\u2013]/g, '-')
+      .replace(/\s+/g, '')
+      .replace(UNIT_SUFFIX_REGEX, '');
+  const usersN = numericCandidates(clean(userText));
+  const expN = numericCandidates(clean(expectedText));
+  return usersN.some((u) => expN.some((x) => Math.abs(u - x) <= 1e-4));
 }
-
 /**
  * Returns the max point weight for a question under the 2025+ THPT rubric:
  * - Toán học: MCQ 0.25, True/False 1.0, Short Answer 0.5
@@ -96,15 +129,15 @@ export function gradeQuestion(
 
   if (question.type === 'mcq') {
     const selected = answer?.type === 'mcq' ? answer.selectedOption : undefined;
-    const expected = question.correctOption ?? 'A';
-    const isCorrect = selected === expected;
+    const expected = question.correctOption;
+    const isCorrect = Boolean(expected) && selected === expected;
     return {
       questionId: question.id,
       earnedPoints: isCorrect ? maxPoints : 0,
       maxPoints,
       isFullyCorrect: isCorrect,
       userAnswerSummary: selected ? `Chọn ${selected}` : 'Bỏ trống',
-      correctAnswerSummary: `Đáp án ${expected}`,
+      correctAnswerSummary: expected ? `Đáp án ${expected}` : 'Chưa cập nhật',
     };
   }
 
@@ -133,7 +166,7 @@ export function gradeQuestion(
     return {
       questionId: question.id,
       earnedPoints,
-      maxPoints: 1,
+      maxPoints,
       isFullyCorrect,
       correctSubCount,
       userAnswerSummary: userSummaryParts.join(' · '),

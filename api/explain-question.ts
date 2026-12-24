@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 
 interface ApiRequest {
@@ -22,18 +21,24 @@ const GEMINI_MODELS = [
   'gemini-3-flash-preview',
 ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
-const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+const GROQ_MODELS = [
+  'llama-3.3-70b-versatile',
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
+  'llama-3.1-8b-instant',
+];
 const OPENROUTER_MODELS = [
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'google/gemma-3-27b-it:free',
-  'deepseek/deepseek-r1-0528:free',
+  'openrouter/free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'z-ai/glm-5.3:free',
+  'recursive/flint-v1.1:free',
 ];
 const CEREBRAS_MODELS = ['llama-3.3-70b', 'llama3.1-8b'];
 const MISTRAL_MODELS = ['mistral-small-latest'];
 
-const RATE_LIMIT_MAX = 30;
-const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 const explainCache = new Map<string, string>();
 const MAX_CACHE_SIZE = 500;
 
@@ -80,60 +85,38 @@ function getHeader(req: ApiRequest, name: string): string | undefined {
   return Array.isArray(val) ? val[0] : val;
 }
 
-function verifyPasscode(provided?: string, expected?: string): boolean {
-  const exp = expected?.trim() ?? '';
-  if (!exp) return true;
-  const prov = provided?.trim() ?? '';
-  if (!prov) return false;
-  const expHash = crypto.createHash('sha256').update(exp).digest();
-  const provHash = crypto.createHash('sha256').update(prov).digest();
-  return crypto.timingSafeEqual(expHash, provHash);
+function isInvalidKeyError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number })?.status;
+  return (
+    status === 401 ||
+    status === 403 ||
+    /\b(?:401|403)\b|API_KEY_INVALID|invalid_api_key|permission denied|HTTP 401|HTTP 403/i.test(msg)
+  );
 }
 
-function consumeRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: number } {
-  const now = Date.now();
-  const key = ip || 'unknown';
-  const existing = rateBuckets.get(key);
-  if (!existing || now >= existing.resetAt) {
-    if (!existing && rateBuckets.size >= 5000) {
-      const oldest = rateBuckets.keys().next().value;
-      if (oldest !== undefined) rateBuckets.delete(oldest);
-    }
-    rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-    return { allowed: true, retryAfterSeconds: Math.ceil(RATE_LIMIT_WINDOW_MS / 1000) };
-  }
-  if (existing.count >= RATE_LIMIT_MAX) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
-    };
-  }
-  existing.count += 1;
-  return {
-    allowed: true,
-    retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
-  };
-}
-
-function getGeminiKeys(): string[] {
-  const rawList = [
-    ...(process.env.GEMINI_API_KEYS || '').split(/[,\n;]+/),
-    process.env.GEMINI_API_KEY || '',
-  ];
+function splitApiKeys(...sources: Array<string | undefined>): string[] {
   const seen = new Set<string>();
   const keys: string[] = [];
-  for (const raw of rawList) {
-    const trimmed = raw.trim();
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      keys.push(trimmed);
+  for (const src of sources) {
+    if (!src) continue;
+    for (const raw of src.split(/[,\n;]+/)) {
+      const trimmed = raw.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        keys.push(trimmed);
+      }
     }
   }
   return keys;
 }
 
 function sanitizeExplanation(raw: string): string {
-  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const withoutThink = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^[\s\S]*?<\/think>/i, '')
+    .replace(/<think>[\s\S]*$/i, '')
+    .trim();
   const lines = withoutThink
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -222,9 +205,9 @@ async function callOpenAICompatible(params: {
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
-  const content = data.choices?.[0]?.message?.content?.trim() || '';
+  const content = sanitizeExplanation(data.choices?.[0]?.message?.content?.trim() || '');
   if (!content) {
-    throw new Error('Empty AI content');
+    throw new Error('Empty AI content after removing <think>');
   }
   return content;
 }
@@ -232,16 +215,9 @@ async function callOpenAICompatible(params: {
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   try {
     if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  if (!verifyPasscode(getHeader(req, 'x-app-passcode'), process.env.APP_PASSCODE)) {
-    return res.status(401).json({
-      code: 'PASSCODE_REQUIRED',
-      error: 'Cần nhập đúng mã truy cập (APP_PASSCODE) để dùng tính năng Giải thích bằng AI.',
-    });
-  }
+      res.setHeader('Allow', 'POST');
+      return res.status(405).json({ error: 'Method not allowed' });
+    }
 
   let rawBody = req.body;
   if (typeof rawBody === 'string') {
@@ -278,28 +254,34 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(200).json({ explanation: cached, cached: true });
   }
 
-  const forwarded = getHeader(req, 'x-forwarded-for');
-  const clientIp = forwarded?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
-  const rate = consumeRateLimit(clientIp);
-  if (!rate.allowed) {
-    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
-    return res.status(429).json({
-      code: 'RATE_LIMITED',
-      error:
-        'Bạn đã dùng hết 30 lượt AI trong giờ này. Bạn vẫn có thể tự ôn đáp án chuẩn hoặc thử lại sau ít phút nhé!',
-    });
-  }
-
-  const geminiKeys = getGeminiKeys();
-  const groqKey = process.env.GROQ_API_KEY?.trim() || '';
-  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() || '';
+  const geminiKeys = splitApiKeys(
+    getHeader(req, 'x-user-gemini-key'),
+    process.env.GEMINI_API_KEYS,
+    process.env.GEMINI_API_KEY
+  );
+  const groqKeys = splitApiKeys(
+    getHeader(req, 'x-user-groq-key'),
+    process.env.GROQ_API_KEYS,
+    process.env.GROQ_API_KEY
+  );
+  const openRouterKeys = splitApiKeys(
+    getHeader(req, 'x-user-openrouter-key'),
+    process.env.OPENROUTER_API_KEYS,
+    process.env.OPENROUTER_API_KEY
+  );
   const cerebrasKey = process.env.CEREBRAS_API_KEY?.trim() || '';
   const mistralKey = process.env.MISTRAL_API_KEY?.trim() || '';
 
-  if (!geminiKeys.length && !groqKey && !openRouterKey && !cerebrasKey && !mistralKey) {
+  if (
+    !geminiKeys.length &&
+    !groqKeys.length &&
+    !openRouterKeys.length &&
+    !cerebrasKey &&
+    !mistralKey
+  ) {
     return res.status(503).json({
       error:
-        'Chưa cấu hình API Key AI (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY) trong Environment Variables.',
+        'Chưa cấu hình API Key AI (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY) trong Environment Variables trên máy chủ.',
     });
   }
 
@@ -315,8 +297,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     .join('\n');
 
   let rawExplanation = '';
-  const deadline = Date.now() + 26000;
+  const deadline = Date.now() + 38000;
   const hasTime = () => Date.now() < deadline;
+  const timeCap = (capMs: number) => Math.max(2500, Math.min(capMs, deadline - Date.now()));
 
   const tryGemini = async (apiKey: string, modelName: string): Promise<string> => {
     const ai = new GoogleGenAI({ apiKey });
@@ -330,10 +313,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           maxOutputTokens: 1400,
         },
       }),
-      7500,
+      timeCap(7500),
       `Gemini(${modelName})`
     );
-    return response.text?.trim() || '';
+    return sanitizeExplanation(response.text?.trim() || '');
   };
 
   // Tier 1a: Primary Gemini key × top 2 fast models (strict 7.5s cap each)
@@ -345,25 +328,30 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         if (rawExplanation) break;
       } catch (err) {
         console.warn(`explain-question Gemini(${modelName}) failed:`, err instanceof Error ? err.message : err);
+        if (isInvalidKeyError(err)) break;
       }
     }
   }
 
-  // Tier 2: Groq (free, ultra-fast ~0.8s — jump here early if Gemini throttles!)
-  if (!rawExplanation && groqKey && hasTime()) {
-    for (const model of GROQ_MODELS) {
-      if (!hasTime()) break;
-      try {
-        rawExplanation = await callOpenAICompatible({
-          url: 'https://api.groq.com/openai/v1/chat/completions',
-          apiKey: groqKey,
-          model,
-          userPrompt,
-          timeoutMs: 9000,
-        });
-        if (rawExplanation) break;
-      } catch (err) {
-        console.warn(`explain-question Groq(${model}) failed:`, err instanceof Error ? err.message : err);
+  // Tier 2: Groq (free, ultra-fast ~0.8s — rotates across user/server keys!)
+  if (!rawExplanation && groqKeys.length > 0 && hasTime()) {
+    for (const gKey of groqKeys) {
+      if (rawExplanation || !hasTime()) break;
+      for (const model of GROQ_MODELS) {
+        if (!hasTime()) break;
+        try {
+          rawExplanation = await callOpenAICompatible({
+            url: 'https://api.groq.com/openai/v1/chat/completions',
+            apiKey: gKey,
+            model,
+            userPrompt,
+            timeoutMs: timeCap(8500),
+          });
+          if (rawExplanation) break;
+        } catch (err) {
+          console.warn(`explain-question Groq(${model}) failed:`, err instanceof Error ? err.message : err);
+          if (isInvalidKeyError(err)) break;
+        }
       }
     }
   }
@@ -380,30 +368,35 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           if (rawExplanation) break;
         } catch (err) {
           console.warn(`explain-question Gemini-backup(${modelName}) failed:`, err instanceof Error ? err.message : err);
+          if (isInvalidKeyError(err)) break;
         }
       }
     }
   }
 
-  // Tier 3: OpenRouter (:free models)
-  if (!rawExplanation && openRouterKey && hasTime()) {
-    for (const model of OPENROUTER_MODELS) {
-      if (!hasTime()) break;
-      try {
-        rawExplanation = await callOpenAICompatible({
-          url: 'https://openrouter.ai/api/v1/chat/completions',
-          apiKey: openRouterKey,
-          model,
-          userPrompt,
-          timeoutMs: 9000,
-          extraHeaders: {
-            'HTTP-Referer': 'https://tram-on-y.vercel.app',
-            'X-Title': 'Tram On Y',
-          },
-        });
-        if (rawExplanation) break;
-      } catch (err) {
-        console.warn(`explain-question OpenRouter(${model}) failed:`, err instanceof Error ? err.message : err);
+  // Tier 3: OpenRouter (:free models — rotates across keys)
+  if (!rawExplanation && openRouterKeys.length > 0 && hasTime()) {
+    for (const orKey of openRouterKeys) {
+      if (rawExplanation || !hasTime()) break;
+      for (const model of OPENROUTER_MODELS) {
+        if (!hasTime()) break;
+        try {
+          rawExplanation = await callOpenAICompatible({
+            url: 'https://openrouter.ai/api/v1/chat/completions',
+            apiKey: orKey,
+            model,
+            userPrompt,
+            timeoutMs: timeCap(12000),
+            extraHeaders: {
+              'HTTP-Referer': 'https://tram-on-y.vercel.app',
+              'X-Title': 'Tram On Y',
+            },
+          });
+          if (rawExplanation) break;
+        } catch (err) {
+          console.warn(`explain-question OpenRouter(${model}) failed:`, err instanceof Error ? err.message : err);
+          if (isInvalidKeyError(err)) break;
+        }
       }
     }
   }
@@ -418,11 +411,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           apiKey: cerebrasKey,
           model,
           userPrompt,
-          timeoutMs: 8000,
+          timeoutMs: timeCap(8000),
         });
         if (rawExplanation) break;
       } catch (err) {
         console.warn(`explain-question Cerebras(${model}) failed:`, err instanceof Error ? err.message : err);
+        if (isInvalidKeyError(err)) break;
       }
     }
   }
@@ -437,11 +431,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           apiKey: mistralKey,
           model,
           userPrompt,
-          timeoutMs: 8000,
+          timeoutMs: timeCap(8000),
         });
         if (rawExplanation) break;
       } catch (err) {
         console.warn(`explain-question Mistral(${model}) failed:`, err instanceof Error ? err.message : err);
+        if (isInvalidKeyError(err)) break;
       }
     }
   }

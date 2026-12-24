@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import katex from 'katex';
 
 interface MathTextProps {
-  text: string;
+  text?: string | null;
   className?: string;
 }
 
@@ -11,17 +11,25 @@ interface Segment {
   value: string;
 }
 
+const CURRENCY_PROSE_RE = /^\d+(?:[.,]\d+)?(?:\s+\p{L}|$)/u;
+
 function splitMathSegments(input: string): Segment[] {
-  if (!input.includes('$')) {
+  if (!input.includes('$') && !input.includes('\\(') && !input.includes('\\[')) {
     return [{ type: 'text', value: input }];
   }
 
   const segments: Segment[] = [];
-  const regex = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+  const regex =
+    /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
   while ((match = regex.exec(input)) !== null) {
+    // Ignore everyday currency amounts like "$5 đến $10"
+    if (match[4] !== undefined && CURRENCY_PROSE_RE.test(match[4].trim())) {
+      continue;
+    }
+
     if (match.index > lastIndex) {
       segments.push({
         type: 'text',
@@ -31,7 +39,11 @@ function splitMathSegments(input: string): Segment[] {
     if (match[1] !== undefined) {
       segments.push({ type: 'display', value: match[1] });
     } else if (match[2] !== undefined) {
-      segments.push({ type: 'inline', value: match[2] });
+      segments.push({ type: 'display', value: match[2] });
+    } else if (match[3] !== undefined) {
+      segments.push({ type: 'inline', value: match[3] });
+    } else if (match[4] !== undefined) {
+      segments.push({ type: 'inline', value: match[4] });
     }
     lastIndex = match.index + match[0].length;
   }
@@ -44,10 +56,11 @@ function splitMathSegments(input: string): Segment[] {
 }
 
 export const MathText: React.FC<MathTextProps> = ({ text, className }) => {
-  const segments = useMemo(() => splitMathSegments(text), [text]);
+  const safeText = typeof text === 'string' ? text : String(text ?? '');
+  const segments = useMemo(() => splitMathSegments(safeText), [safeText]);
 
   if (segments.length === 1 && segments[0].type === 'text') {
-    return <span className={className}>{text}</span>;
+    return <span className={className}>{safeText}</span>;
   }
 
   return (

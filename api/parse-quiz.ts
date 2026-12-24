@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 
 interface ApiRequest {
@@ -21,12 +20,37 @@ const GEMINI_MODELS = [
   'gemini-2.0-flash',
   'gemini-3-flash-preview',
 ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
+const GEMINI_VISION_MODELS = [
+  'gemini-3-flash-preview',
+  GEMINI_MODEL,
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
-const GROQ_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
-const OPENROUTER_MODELS = [
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'google/gemma-3-27b-it:free',
+const GROQ_MODELS = [
+  'llama-3.3-70b-versatile',
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
+  'llama-3.1-8b-instant',
 ];
+const OPENROUTER_MODELS = [
+  'openrouter/free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'z-ai/glm-5.3:free',
+];
+
+function isInvalidKeyError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number })?.status;
+  return (
+    status === 401 ||
+    status === 403 ||
+    /\b(?:401|403)\b|API_KEY_INVALID|invalid_api_key|permission denied|HTTP 401|HTTP 403/i.test(msg)
+  );
+}
 
 const RATE_LIMIT_MAX = 30;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
@@ -123,14 +147,20 @@ function getHeader(req: ApiRequest, name: string): string | undefined {
   return Array.isArray(val) ? val[0] : val;
 }
 
-function verifyPasscode(provided?: string, expected?: string): boolean {
-  const exp = expected?.trim() ?? '';
-  if (!exp) return true;
-  const prov = provided?.trim() ?? '';
-  if (!prov) return false;
-  const expHash = crypto.createHash('sha256').update(exp).digest();
-  const provHash = crypto.createHash('sha256').update(prov).digest();
-  return crypto.timingSafeEqual(expHash, provHash);
+function splitApiKeys(...sources: Array<string | undefined>): string[] {
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const src of sources) {
+    if (!src) continue;
+    for (const raw of src.split(/[,\n;]+/)) {
+      const trimmed = raw.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        keys.push(trimmed);
+      }
+    }
+  }
+  return keys;
 }
 
 function consumeRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: number } {
@@ -158,23 +188,6 @@ function consumeRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: nu
   };
 }
 
-function getGeminiKeys(): string[] {
-  const rawList = [
-    ...(process.env.GEMINI_API_KEYS || '').split(/[,\n;]+/),
-    process.env.GEMINI_API_KEY || '',
-  ];
-  const seen = new Set<string>();
-  const keys: string[] = [];
-  for (const raw of rawList) {
-    const trimmed = raw.trim();
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      keys.push(trimmed);
-    }
-  }
-  return keys;
-}
-
 function safeParseJson<T>(raw: string): T {
   const cleaned = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -193,8 +206,37 @@ function safeParseJson<T>(raw: string): T {
 
 function cleanOptionText(label: string, text: string): string {
   const trimmed = text.trim();
-  const prefixRe = new RegExp(`^[*✓✔●•→\\s]*${label}[\\.)\\]:\\s-]+`, 'i');
-  return trimmed.replace(prefixRe, '').trim() || trimmed;
+  const safeLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const prefixRe = new RegExp(`^[*✅✓✔☑●•→\\s]*${safeLabel}[.)\\]:\\-]+\\s*`, 'iu');
+  const cleaned = trimmed
+    .replace(prefixRe, '')
+    .replace(/\s*[✅✔✓☑]+\s*(?:\([^)]*(?:đáp\s*án|hệ\s*thống|đúng)[^)]*\))?\s*$/iu, '')
+    .replace(/\s*\*\s*$/, '')
+    .trim();
+  return cleaned || trimmed;
+}
+
+const ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 async function callOpenAICompatibleJson(params: {
@@ -204,6 +246,7 @@ async function callOpenAICompatibleJson(params: {
   systemInstruction: string;
   userPrompt: string;
   extraHeaders?: Record<string, string>;
+  timeoutMs?: number;
 }): Promise<string> {
   const res = await fetch(params.url, {
     method: 'POST',
@@ -222,7 +265,7 @@ async function callOpenAICompatibleJson(params: {
         { role: 'user', content: params.userPrompt },
       ],
     }),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(params.timeoutMs ?? 25000),
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -235,29 +278,29 @@ async function callOpenAICompatibleJson(params: {
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
+  try {
+    return await handleParseQuiz(req, res);
+  } catch (err) {
+    console.error('parse-quiz unexpected error:', err);
+    return res.status(500).json({
+      error: 'Máy chủ gặp lỗi không mong muốn khi phân tích đề. Bạn thử lại hoặc dùng "Phân tích nhanh (Offline)" nhé.',
+    });
+  }
+}
+
+function toBool(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    return /^(?:true|t|đ|đúng|dung|d|1|yes)$/iu.test(value.trim());
+  }
+  return false;
+}
+
+async function handleParseQuiz(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  if (!verifyPasscode(getHeader(req, 'x-app-passcode'), process.env.APP_PASSCODE)) {
-    return res.status(401).json({
-      code: 'PASSCODE_REQUIRED',
-      error:
-        'Cần nhập đúng mã truy cập (APP_PASSCODE) để dùng tính năng AI. Bạn vẫn có thể dùng Phân tích nhanh (Offline) hoàn toàn miễn phí.',
-    });
-  }
-
-  const forwarded = getHeader(req, 'x-forwarded-for');
-  const clientIp = forwarded?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
-  const rate = consumeRateLimit(clientIp);
-  if (!rate.allowed) {
-    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
-    return res.status(429).json({
-      code: 'RATE_LIMITED',
-      error:
-        'Bạn đã dùng hết 30 lượt AI trong giờ này. Hãy chuyển sang nút "Phân tích nhanh (Offline)" cho file Word/.txt hoặc thử lại sau ít phút nhé!',
-    });
   }
 
   let rawBody = req.body;
@@ -279,6 +322,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     questionCount?: number;
   };
 
+  if (body.text !== undefined && typeof body.text !== 'string') {
+    return res.status(400).json({ error: 'Trường text phải là chuỗi văn bản.' });
+  }
+  if (body.fileBase64 !== undefined && typeof body.fileBase64 !== 'string') {
+    return res.status(400).json({ error: 'Trường fileBase64 không hợp lệ.' });
+  }
+
   if ((!body.text || !body.text.trim()) && !body.fileBase64) {
     return res.status(400).json({
       error: 'Vui lòng dán nội dung câu hỏi hoặc tải lên một tệp đề thi.',
@@ -290,12 +340,47 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   }
 
-  const geminiKeys = getGeminiKeys();
-  const groqKey = process.env.GROQ_API_KEY?.trim() || '';
-  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() || '';
+  const normalizedMime = body.mimeType?.trim().toLowerCase() ?? '';
+  if (body.fileBase64 && (!normalizedMime || !ALLOWED_MIME_TYPES.has(normalizedMime))) {
+    return res.status(400).json({
+      error: 'Định dạng tệp chưa được AI hỗ trợ (chỉ hỗ trợ PDF, JPG, PNG, WebP).',
+    });
+  }
 
-  const hasBinary = Boolean(body.fileBase64 && body.mimeType);
-  if (!geminiKeys.length && (hasBinary || (!groqKey && !openRouterKey))) {
+  const clientIp =
+    getHeader(req, 'x-real-ip')?.trim() ||
+    getHeader(req, 'x-vercel-forwarded-for')?.split(',')[0]?.trim() ||
+    getHeader(req, 'x-forwarded-for')?.split(',')[0]?.trim() ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  const rate = consumeRateLimit(clientIp);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+    return res.status(429).json({
+      code: 'RATE_LIMITED',
+      error:
+        'Bạn đã dùng hết 30 lượt AI trong giờ này. Hãy chuyển sang nút "Phân tích nhanh (Offline)" cho file Word/.txt hoặc thử lại sau ít phút nhé!',
+    });
+  }
+
+  const geminiKeys = splitApiKeys(
+    getHeader(req, 'x-user-gemini-key'),
+    process.env.GEMINI_API_KEYS,
+    process.env.GEMINI_API_KEY
+  );
+  const groqKeys = splitApiKeys(
+    getHeader(req, 'x-user-groq-key'),
+    process.env.GROQ_API_KEYS,
+    process.env.GROQ_API_KEY
+  );
+  const openRouterKeys = splitApiKeys(
+    getHeader(req, 'x-user-openrouter-key'),
+    process.env.OPENROUTER_API_KEYS,
+    process.env.OPENROUTER_API_KEY
+  );
+
+  const hasBinary = Boolean(body.fileBase64 && normalizedMime);
+  if (!geminiKeys.length && (hasBinary || (!groqKeys.length && !openRouterKeys.length))) {
     return res.status(503).json({
       error:
         'Chưa cấu hình GEMINI_API_KEY trong Environment Variables cho tính năng AI đọc ảnh/PDF. Bạn vẫn có thể dùng "Phân tích nhanh (Offline)" cho file .docx/.txt.',
@@ -320,9 +405,10 @@ Quy tắc bắt buộc:
    - "true_false": câu Đúng/Sai 4 ý a, b, c, d (điền subItems).
    - "short_answer": câu trả lời ngắn / điền số (điền correctAnswerText).
 3. NHẬN DIỆN ĐÁP ÁN TRỰC QUAN CỰC KỲ CẨN THẬN (đặc biệt trên ảnh chụp & PDF):
-   - Quan sát kỹ từng đáp án A, B, C, D (và a, b, c, d): nếu một phương án được **IN ĐẬM (bold)**, **GẠCH CHÂN (underlined)**, **TÔ MÀU / HIGHLIGHT** (đỏ, xanh, vàng), **KHOANH TRÒN**, hoặc có **KÝ HIỆU** kế bên (*, ✓, ✔, ●, →, [x]), thì ĐÓ CHÍNH LÀ ĐÁP ÁN ĐÚNG — hãy điền ngay vào "correctOption" (hoặc isTrue).
+   - Soi kỹ từng ký tự A, B, C, D (và a, b, c, d) trong mỗi câu: chỉ cần MỘT phương án có dấu **KHOANH TRÒN** (vòng tròn/elip bằng bút mực, bút bi xanh/đỏ/đen, bút chì nét mảnh quanh chữ cái A/B/C/D hoặc quanh cả phương án), **IN ĐẬM (bold)**, **GẠCH CHÂN (underlined)**, **TÔ MÀU / HIGHLIGHT / ĐỔI MÀU CHỮ**, **ĐÓNG KHUNG**, **TÔ ĐEN CHẤM TRÒN**, hoặc có **KÝ HIỆU** kế bên (*, ✓, ✔, ●, →, [x], Ⓐ/Ⓑ/Ⓒ/Ⓓ), thì ĐÓ CHÍNH LÀ ĐÁP ÁN ĐÚNG — bắt buộc điền chữ cái đó vào "correctOption" (hoặc isTrue).
+   - Hãy kiểm tra kỹ các nét khoanh tay quanh chữ A, B, C, D trước khi kết luận thiếu đáp án!
    - Nếu có bảng đáp án ở cuối tài liệu, hãy ghép chính xác về từng câu.
-   - Nếu câu hỏi KHÔNG có bất kỳ dấu hiệu đáp án nào trong tài liệu, HÃY ĐỂ TRỐNG "correctOption" / "correctAnswerText" (đừng đoán bừa) để người dùng nạp file đáp án riêng.
+   - Chỉ để trống "correctOption" / "correctAnswerText" khi câu hỏi hoàn toàn sạch, KHÔNG có bất kỳ dấu khoanh, tô màu, gạch chân hay đánh dấu nào.
 4. CHỈ điền "explanation" khi tài liệu gốc ĐÃ CÓ SẴN lời giải. Nếu tài liệu chưa có lời giải, hãy để trống (không tự viết thêm để tránh cắt ngang JSON).`;
 
   const promptText = isAnswerKeyMode
@@ -334,39 +420,24 @@ Quy tắc bắt buộc:
   if (hasBinary) {
     parts.push({
       inlineData: {
-        mimeType: body.mimeType,
+        mimeType: normalizedMime,
         data: body.fileBase64,
       },
     });
   }
   parts.push({ text: promptText });
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
-    promise.then(
-      (val) => {
-        clearTimeout(timer);
-        resolve(val);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      }
-    );
-  });
-}
-
   let rawOutput = '';
   let lastError: unknown = null;
   const deadline = Date.now() + 48000;
   const hasTime = () => Date.now() < deadline;
 
-  // Tier 1: Gemini (multi-key × multi-model, supports images, PDFs, and text)
+  // Tier 1: Gemini (prefer stronger vision model first when reading PDF/image scans)
+  const geminiQueue = hasBinary ? GEMINI_VISION_MODELS : GEMINI_MODELS;
   for (const apiKey of geminiKeys) {
     if (rawOutput || !hasTime()) break;
     const ai = new GoogleGenAI({ apiKey });
-    for (const modelName of GEMINI_MODELS) {
+    for (const modelName of geminiQueue) {
       if (!hasTime()) break;
       try {
         const response = await withTimeout(
@@ -381,7 +452,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
               responseJsonSchema: schema,
             },
           }),
-          20000,
+          Math.max(3000, Math.min(20000, deadline - Date.now())),
           `Gemini(${modelName})`
         );
         const text = response.text?.trim();
@@ -392,48 +463,99 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
       } catch (err) {
         lastError = err;
         console.warn(`parse-quiz Gemini(${modelName}) failed:`, err instanceof Error ? err.message : err);
+        if (isInvalidKeyError(err)) break;
       }
     }
   }
 
-  // Tier 2 & 3: Groq & OpenRouter fallback for text-only inputs
-  if (!rawOutput && !hasBinary && body.text?.trim()) {
-    const jsonSchemaHint = `${promptText}\n\nCHỈ trả về một đối tượng JSON hợp lệ duy nhất đúng cấu trúc { ${isAnswerKeyMode ? '"answers": [...]' : '"title", "subject", "questions": [...]'} }, không kèm giải thích ngoài JSON.`;
-    if (groqKey) {
-      for (const model of GROQ_MODELS) {
-        try {
-          rawOutput = await callOpenAICompatibleJson({
-            url: 'https://api.groq.com/openai/v1/chat/completions',
-            apiKey: groqKey,
-            model,
-            systemInstruction,
-            userPrompt: jsonSchemaHint,
-          });
-          if (rawOutput) break;
-        } catch (err) {
-          lastError = err;
-          console.warn(`parse-quiz Groq(${model}) failed:`, err instanceof Error ? err.message : err);
+  // Tier 2 & 3: Groq & OpenRouter fallback for text-only inputs (rotates across user/server keys)
+  if (!rawOutput && !hasBinary && body.text?.trim() && hasTime()) {
+    const schemaGuide = isAnswerKeyMode
+      ? `{
+  "answers": [
+    { "number": 1, "correctOption": "A", "trueFalseMap": {"a": true, "b": false, "c": true, "d": false}, "correctAnswerText": "", "explanation": "" }
+  ]
+}`
+      : `{
+  "title": "Tên đề thi",
+  "subject": "Sinh học | Hóa học | Toán học | Khác",
+  "questions": [
+    {
+      "type": "mcq | true_false | short_answer",
+      "subject": "Sinh học | Hóa học | Toán học | Khác",
+      "prompt": "Nguyên văn câu hỏi",
+      "options": [{"label": "A", "text": "..."}, {"label": "B", "text": "..."}, {"label": "C", "text": "..."}, {"label": "D", "text": "..."}],
+      "correctOption": "A | B | C | D",
+      "subItems": [{"label": "a", "text": "...", "isTrue": true}],
+      "correctAnswerText": "",
+      "explanation": ""
+    }
+  ]
+}`;
+    const jsonSchemaHint = `${promptText}\n\nBẮT BUỘC trả về DUY NHẤT một đối tượng JSON hợp lệ đúng chính xác các tên khóa trong mẫu sau (không bọc markdown, không giải thích):\n${schemaGuide}`;
+    const hasUsefulExtraction = (jsonText: string): boolean => {
+      try {
+        const parsed = safeParseJson<{ questions?: unknown[]; answers?: unknown[] }>(jsonText);
+        return isAnswerKeyMode
+          ? Array.isArray(parsed.answers) && parsed.answers.length > 0
+          : Array.isArray(parsed.questions) && parsed.questions.length > 0;
+      } catch {
+        return false;
+      }
+    };
+    if (groqKeys.length > 0) {
+      for (const gKey of groqKeys) {
+        if (rawOutput || !hasTime()) break;
+        for (const model of GROQ_MODELS) {
+          if (!hasTime()) break;
+          try {
+            const candidate = await callOpenAICompatibleJson({
+              url: 'https://api.groq.com/openai/v1/chat/completions',
+              apiKey: gKey,
+              model,
+              systemInstruction,
+              userPrompt: jsonSchemaHint,
+              timeoutMs: Math.max(4000, Math.min(25000, deadline - Date.now())),
+            });
+            if (candidate && hasUsefulExtraction(candidate)) {
+              rawOutput = candidate;
+              break;
+            }
+          } catch (err) {
+            lastError = err;
+            console.warn(`parse-quiz Groq(${model}) failed:`, err instanceof Error ? err.message : err);
+            if (isInvalidKeyError(err)) break;
+          }
         }
       }
     }
-    if (!rawOutput && openRouterKey) {
-      for (const model of OPENROUTER_MODELS) {
-        try {
-          rawOutput = await callOpenAICompatibleJson({
-            url: 'https://openrouter.ai/api/v1/chat/completions',
-            apiKey: openRouterKey,
-            model,
-            systemInstruction,
-            userPrompt: jsonSchemaHint,
-            extraHeaders: {
-              'HTTP-Referer': 'https://tram-on-y.vercel.app',
-              'X-Title': 'Tram On Y',
-            },
-          });
-          if (rawOutput) break;
-        } catch (err) {
-          lastError = err;
-          console.warn(`parse-quiz OpenRouter(${model}) failed:`, err instanceof Error ? err.message : err);
+    if (!rawOutput && openRouterKeys.length > 0 && hasTime()) {
+      for (const orKey of openRouterKeys) {
+        if (rawOutput || !hasTime()) break;
+        for (const model of OPENROUTER_MODELS) {
+          if (!hasTime()) break;
+          try {
+            const candidate = await callOpenAICompatibleJson({
+              url: 'https://openrouter.ai/api/v1/chat/completions',
+              apiKey: orKey,
+              model,
+              systemInstruction,
+              userPrompt: jsonSchemaHint,
+              timeoutMs: Math.max(4000, Math.min(25000, deadline - Date.now())),
+              extraHeaders: {
+                'HTTP-Referer': 'https://tram-on-y.vercel.app',
+                'X-Title': 'Tram On Y',
+              },
+            });
+            if (candidate && hasUsefulExtraction(candidate)) {
+              rawOutput = candidate;
+              break;
+            }
+          } catch (err) {
+            lastError = err;
+            console.warn(`parse-quiz OpenRouter(${model}) failed:`, err instanceof Error ? err.message : err);
+            if (isInvalidKeyError(err)) break;
+          }
         }
       }
     }
@@ -453,14 +575,41 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
     if (isAnswerKeyMode) {
       const parsed = safeParseJson<{
         answers?: Array<{
-          number?: number;
+          number?: number | string;
           correctOption?: string;
           trueFalseMap?: Record<string, boolean>;
           correctAnswerText?: string;
           explanation?: string;
         }>;
       }>(rawOutput);
-      return res.status(200).json({ answers: Array.isArray(parsed.answers) ? parsed.answers : [] });
+      const answers = (Array.isArray(parsed.answers) ? parsed.answers : [])
+        .map((a) => {
+          const num = Number(String(a?.number ?? '').replace(/\D/g, ''));
+          const opt =
+            typeof a?.correctOption === 'string' && /^[A-D]$/i.test(a.correctOption.trim())
+              ? a.correctOption.trim().toUpperCase()
+              : undefined;
+          const tfMap: Record<string, boolean> | undefined =
+            a?.trueFalseMap && typeof a.trueFalseMap === 'object'
+              ? Object.fromEntries(
+                  Object.entries(a.trueFalseMap)
+                    .filter(([k]) => /^[a-d]$/i.test(k))
+                    .map(([k, v]) => [k.toLowerCase(), toBool(v)])
+                )
+              : undefined;
+          return {
+            number: num,
+            correctOption: opt,
+            trueFalseMap: tfMap && Object.keys(tfMap).length > 0 ? tfMap : undefined,
+            correctAnswerText:
+              a?.correctAnswerText !== undefined && a?.correctAnswerText !== null
+                ? String(a.correctAnswerText).trim() || undefined
+                : undefined,
+            explanation: a?.explanation ? String(a.explanation).trim() : undefined,
+          };
+        })
+        .filter((a) => Number.isFinite(a.number) && a.number >= 1);
+      return res.status(200).json({ answers });
     }
 
     const parsed = safeParseJson<{
@@ -483,7 +632,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
               return {
                 label,
                 text: cleanOptionText(label, String(s.text ?? '')),
-                isTrue: Boolean(s.isTrue),
+                isTrue: toBool(s.isTrue),
               };
             })
           : undefined;
@@ -492,15 +641,22 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
             ? q.correctOption.trim().toUpperCase()
             : undefined;
 
+        const qType = q.type ?? 'mcq';
+        const rawAnswerText = q.correctAnswerText ? String(q.correctAnswerText).trim() : '';
+        const answerMissing =
+          (qType === 'mcq' && !rawCorrectOpt) ||
+          (qType === 'short_answer' && !rawAnswerText);
+
         return {
           id: `ai-q-${Date.now()}-${idx + 1}`,
-          type: q.type ?? 'mcq',
+          type: qType,
           subject: q.subject ?? parsed.subject ?? 'Khác',
-          prompt: String(q.prompt ?? '').trim(),
+          prompt: String(q.prompt ?? q.question ?? q.content ?? '').trim(),
           options: rawOpts,
           correctOption: rawCorrectOpt,
           subItems: rawSubs,
-          correctAnswerText: q.correctAnswerText ? String(q.correctAnswerText).trim() : undefined,
+          correctAnswerText: rawAnswerText || undefined,
+          answerMissing: answerMissing || undefined,
           explanation: q.explanation ? String(q.explanation).trim() : undefined,
         };
       })

@@ -64,6 +64,7 @@ interface QuizRunnerProps {
   allQuizzes: QuizPack[];
   onSelectQuiz: (quizId: string) => void;
   onFinishAttempt: (quiz: QuizPack, result: QuizAttemptResult) => void;
+  onRetryWrongQuestions?: (quiz: QuizPack, wrongQuestions: QuizQuestion[]) => void;
   savedAttemptResult?: QuizAttemptResult | null;
   onClearAttemptResult?: () => void;
   onSaveToClinic: (params: {
@@ -82,6 +83,7 @@ interface QuizRunnerProps {
     }>
   ) => void;
   savedClinicQuestionIds: Set<string>;
+  savedClinicMetaMap?: Record<string, { diagnosis: MistakeDiagnosis; note: string }>;
   onExplainQuestion: (
     question: QuizQuestion,
     correctAnswerSummary: string,
@@ -116,12 +118,14 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   allQuizzes,
   onSelectQuiz,
   onFinishAttempt,
+  onRetryWrongQuestions,
   savedAttemptResult = null,
   onClearAttemptResult,
   onSaveToClinic,
   onRemoveFromClinic,
   onSaveManyToClinic,
   savedClinicQuestionIds,
+  savedClinicMetaMap,
   onExplainQuestion,
   onCreateSingleFlashcard,
   onOpenStudio,
@@ -200,8 +204,10 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   } | null>(null);
   const batchAbortRef = useRef(false);
 
-  // Review view filter & quick feedback states
+  // Review view filter & pagination states
+  const REVIEW_PAGE_SIZE = 30;
   const [reviewFilter, setReviewFilter] = useState<ReviewFilterMode>('all');
+  const [reviewVisibleCount, setReviewVisibleCount] = useState(REVIEW_PAGE_SIZE);
   const [copiedExplainId, setCopiedExplainId] = useState<string | null>(null);
   const [createdCardIds, setCreatedCardIds] = useState<Set<string>>(new Set());
 
@@ -263,6 +269,10 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     batchAbortRef.current = true;
     setBatchExplainProgress(null);
     setReviewFilter('all');
+    setReviewVisibleCount(REVIEW_PAGE_SIZE);
+    setAiExplanations({});
+    setExplainErrors({});
+    setCreatedCardIds(new Set());
     setIsSubmitConfirmOpen(false);
     setIsMobilePaletteOpen(false);
     setClinicDraftId(null);
@@ -312,7 +322,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     setTimerReadyForQuizId(activeQuizId);
   }, [activeQuiz, activeQuizId, activeQuizDuration, matchingSavedResult]);
 
-  // Countdown timer while test is in progress (Exam mode counts down; Practice mode tracks elapsed time without forcing auto-submit)
+  // Real-time countdown (resilient to background browser tabs) & clean elapsed clock
   useEffect(() => {
     if (
       !activeQuiz ||
@@ -321,13 +331,26 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     ) {
       return;
     }
-    const timer = window.setInterval(() => {
-      setElapsedSeconds((e) => e + 1);
+    const endAtMs = Date.now() + secondsLeft * 1000;
+    const startElapsedMs = Date.now() - elapsedRef.current * 1000;
+
+    const syncClock = () => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startElapsedMs) / 1000)));
       if (studyMode === 'exam') {
-        setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+        setSecondsLeft(Math.max(0, Math.ceil((endAtMs - Date.now()) / 1000)));
       }
-    }, 1000);
-    return () => window.clearInterval(timer);
+    };
+
+    const timer = window.setInterval(syncClock, 1000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') syncClock();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuiz, attemptResult, timerReadyForQuizId, studyMode]);
 
   // Auto-submit cleanly once timer reaches 0 in Exam mode
@@ -349,6 +372,54 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     setShouldCelebrate(true);
     onFinishRef.current(activeQuiz, result);
   }, [activeQuiz, attemptResult, secondsLeft, timerReadyForQuizId, studyMode]);
+
+  // Flush live draft state on unmount / tab switch so active progress & clock are never lost
+  const latestDraftRef = useRef({
+    activeQuiz,
+    attemptResult,
+    timerReadyForQuizId,
+    answers,
+    currentIndex,
+    secondsLeft,
+    elapsedSeconds,
+    studyMode,
+    checkedQuestionIds,
+  });
+  latestDraftRef.current = {
+    activeQuiz,
+    attemptResult,
+    timerReadyForQuizId,
+    answers,
+    currentIndex,
+    secondsLeft,
+    elapsedSeconds,
+    studyMode,
+    checkedQuestionIds,
+  };
+
+  useEffect(() => {
+    return () => {
+      batchAbortRef.current = true;
+      const snap = latestDraftRef.current;
+      if (
+        snap.activeQuiz &&
+        !snap.attemptResult &&
+        snap.timerReadyForQuizId === snap.activeQuiz.id &&
+        (Object.keys(snap.answers).length > 0 || snap.elapsedSeconds >= 3)
+      ) {
+        saveQuizDraft({
+          quizId: snap.activeQuiz.id,
+          answers: snap.answers,
+          currentIndex: snap.currentIndex,
+          secondsLeft: snap.secondsLeft,
+          elapsedSeconds: snap.elapsedSeconds,
+          studyMode: snap.studyMode,
+          checkedQuestionIds: Array.from(snap.checkedQuestionIds),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    };
+  }, []);
 
   // Auto-save in-progress draft to localStorage (survives F5 & iOS Safari tab reload)
   useEffect(() => {
@@ -391,10 +462,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   ]);
 
   const effectiveFlaggedIds = useMemo(() => {
-    if (!persistedFlaggedIds) return flaggedIds;
-    const merged = new Set(flaggedIds);
-    persistedFlaggedIds.forEach((id) => merged.add(id));
-    return merged;
+    // Single source of truth: the persisted set when the parent provides one, local state otherwise
+    return persistedFlaggedIds ?? flaggedIds;
   }, [flaggedIds, persistedFlaggedIds]);
 
   const isQuestionFlagged = useCallback(
@@ -406,15 +475,17 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   const toggleFlag = useCallback(
     (question: QuizQuestion) => {
       if (!activeQuiz) return;
-      setFlaggedIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(question.id)) next.delete(question.id);
-        else next.add(question.id);
-        return next;
-      });
+      if (!persistedFlaggedIds) {
+        setFlaggedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(question.id)) next.delete(question.id);
+          else next.add(question.id);
+          return next;
+        });
+      }
       onToggleFlagQuestion?.(question, activeQuiz.title);
     },
-    [activeQuiz, onToggleFlagQuestion]
+    [activeQuiz, onToggleFlagQuestion, persistedFlaggedIds]
   );
 
   const selectMcqOption = useCallback((qId: string, option: OptionLabel) => {
@@ -505,10 +576,21 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
           cursor += 1;
           if (idx >= targets.length) break;
           const item = targets[idx];
-          await triggerExplainQuestion(item.question, item.correctAnswerSummary);
+          let text = await triggerExplainQuestion(item.question, item.correctAnswerSummary);
+          // Retry once with gentle backoff if upstream free-tier AI throttled
+          if (text === null && !batchAbortRef.current) {
+            await new Promise((r) => setTimeout(r, 1500));
+            if (!batchAbortRef.current) {
+              text = await triggerExplainQuestion(item.question, item.correctAnswerSummary);
+            }
+          }
           completed += 1;
           if (!batchAbortRef.current) {
             setBatchExplainProgress({ done: completed, total: targets.length });
+          }
+          // Gentle pacing between questions to respect upstream free-tier RPM limits
+          if (!batchAbortRef.current && idx + CONCURRENCY < targets.length) {
+            await new Promise((r) => setTimeout(r, 350));
           }
         }
       };
@@ -525,12 +607,15 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     if (!text.trim() || typeof navigator === 'undefined' || !navigator.clipboard) {
       return;
     }
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopiedExplainId(questionId);
-      window.setTimeout(() => {
-        setCopiedExplainId((prev) => (prev === questionId ? null : prev));
-      }, 1800);
-    });
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedExplainId(questionId);
+        window.setTimeout(() => {
+          setCopiedExplainId((prev) => (prev === questionId ? null : prev));
+        }, 1800);
+      })
+      .catch(() => {});
   }, []);
 
   // Keyboard shortcuts during Active Test View (PC speed boost)
@@ -1009,6 +1094,22 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               </motion.button>
             )}
 
+            {onRetryWrongQuestions && filterCounts.wrong > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const wrongQs = activeQuiz.questions.filter(
+                    (q) => !attemptResult.questionResults[q.id]?.isFullyCorrect
+                  );
+                  onRetryWrongQuestions(activeQuiz, wrongQs);
+                }}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[var(--color-rose-med)]/35 bg-[var(--color-rose-tint)] px-4 py-2 text-xs font-semibold text-[var(--color-rose-med)] hover:opacity-90 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Ôn lại {filterCounts.wrong} câu sai</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleRetake}
@@ -1049,7 +1150,10 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setReviewFilter(opt.id)}
+                    onClick={() => {
+                      setReviewFilter(opt.id);
+                      setReviewVisibleCount(REVIEW_PAGE_SIZE);
+                    }}
                     className={`min-h-[36px] rounded-full px-3 py-1 text-xs font-semibold transition-colors tabular-nums whitespace-nowrap ${
                       active
                         ? 'bg-[var(--color-rose-med)] text-white'
@@ -1064,25 +1168,32 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
           </div>
 
           {/* Compact Jump Strip for Quick Navigation on Long Exams */}
-          {activeQuiz.questions.length > 5 && (
+          {activeQuiz.questions.length > 5 && (() => {
+            const visibleIdSet = new Set(filteredReviewList.map((item) => item.question.id));
+            return (
             <div className="rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-3">
               <div className="flex flex-wrap gap-1.5">
                 {activeQuiz.questions.map((q, idx) => {
                   const qRes = attemptResult.questionResults[q.id];
                   const ok = Boolean(qRes?.isFullyCorrect);
                   const flagged = effectiveFlaggedIds.has(q.id);
-                  const isVisible = filteredReviewList.some(
-                    (item) => item.question.id === q.id
-                  );
+                  const isVisible = visibleIdSet.has(q.id);
                   return (
                     <button
                       key={`jump-${q.id}`}
                       type="button"
                       onClick={() => {
                         if (!isVisible) setReviewFilter('all');
+                        const targetList = isVisible ? filteredReviewList : activeQuiz.questions.map((qq, i) => ({ question: qq, originalIndex: i }));
+                        const posInList = targetList.findIndex((item) => item.question.id === q.id);
+                        if (posInList >= reviewVisibleCount) {
+                          setReviewVisibleCount(posInList + 10);
+                        }
                         window.requestAnimationFrame(() => {
-                          const el = document.getElementById(`review-q-${q.id}`);
-                          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          window.requestAnimationFrame(() => {
+                            const el = document.getElementById(`review-q-${q.id}`);
+                            el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          });
                         });
                       }}
                       title={`Nhảy tới Câu ${idx + 1} (${ok ? 'Đúng' : 'Cần xem lại'})`}
@@ -1104,7 +1215,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                 })}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {filteredReviewList.length === 0 ? (
             <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-8 text-center">
@@ -1117,15 +1229,26 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               </p>
               <button
                 type="button"
-                onClick={() => setReviewFilter('all')}
+                onClick={() => {
+                  setReviewFilter('all');
+                  setReviewVisibleCount(REVIEW_PAGE_SIZE);
+                }}
                 className="mt-3 text-xs font-semibold text-[var(--color-rose-med)] hover:underline"
               >
                 Xem lại toàn bộ {activeQuiz.questions.length} câu
               </button>
             </div>
           ) : (
-            filteredReviewList.map(({ question, originalIndex }) => {
-              const qRes = attemptResult.questionResults[question.id];
+            <>
+            {filteredReviewList.slice(0, reviewVisibleCount).map(({ question, originalIndex }) => {
+              const qRes = attemptResult.questionResults[question.id] ?? {
+                questionId: question.id,
+                earnedPoints: 0,
+                maxPoints: 1,
+                isFullyCorrect: false,
+                userAnswerSummary: '—',
+                correctAnswerSummary: 'Chưa cập nhật',
+              };
               const isSaved =
                 savedClinicQuestionIds.has(question.id) ||
                 savedClinicQuestionIds.has(normalizePromptKey(question));
@@ -1195,14 +1318,22 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                           >
                             <Heart className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                           </motion.span>
-                          <span className="group-hover:hidden">Đã lưu vào Bệnh án</span>
-                          <span className="hidden group-hover:inline">Bấm để gỡ khỏi Bệnh án</span>
+                          <span className="sm:group-hover:hidden">Đã lưu · Bấm để gỡ</span>
+                          <span className="hidden sm:group-hover:inline">Gỡ khỏi Bệnh án</span>
                         </motion.button>
                         <button
                           type="button"
                           onClick={() => {
-                            setClinicDraftId(isDraftOpen ? null : question.id);
-                            setClinicNote('');
+                            if (isDraftOpen) {
+                              setClinicDraftId(null);
+                            } else {
+                              const existingMeta =
+                                savedClinicMetaMap?.[question.id] ??
+                                savedClinicMetaMap?.[normalizePromptKey(question)];
+                              setClinicDiagnosis(existingMeta?.diagnosis ?? 'Bị bẫy từ khóa');
+                              setClinicNote(existingMeta?.note ?? '');
+                              setClinicDraftId(question.id);
+                            }
                           }}
                           className="min-h-[34px] rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)] whitespace-nowrap"
                         >
@@ -1390,7 +1521,26 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                   {renderExplanationBox(question, qRes.correctAnswerSummary)}
                 </div>
               );
-            })
+            })}
+            {filteredReviewList.length > reviewVisibleCount && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewVisibleCount((c) => c + REVIEW_PAGE_SIZE)}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-5 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)]"
+                >
+                  <span>
+                    Xem thêm{' '}
+                    {Math.min(
+                      REVIEW_PAGE_SIZE,
+                      filteredReviewList.length - reviewVisibleCount
+                    )}{' '}
+                    câu nữa ({reviewVisibleCount}/{filteredReviewList.length})
+                  </span>
+                </button>
+              </div>
+            )}
+            </>
           )}
         </section>
       </div>
@@ -1400,6 +1550,26 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   // =========================================================================
   // ACTIVE TEST VIEW (Exam Mode & Practice Mode)
   // =========================================================================
+  if (activeQuiz.questions.length === 0) {
+    return (
+      <div className="mx-auto max-w-xl rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-8 text-center">
+        <h2 className="font-display text-xl font-semibold text-[var(--color-ink)]">
+          Bộ đề này hiện chưa có câu hỏi nào
+        </h2>
+        <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
+          Hãy chọn bộ đề khác hoặc thêm câu hỏi mới trong Tạo đề tự động.
+        </p>
+        <button
+          type="button"
+          onClick={onBackToOverview}
+          className="mt-4 rounded-lg bg-[var(--color-rose-med)] px-4 py-2 text-xs font-semibold text-white"
+        >
+          Về Tổng quan
+        </button>
+      </div>
+    );
+  }
+
   const safeIndex = Math.min(
     Math.max(0, currentIndex),
     Math.max(0, activeQuiz.questions.length - 1)
@@ -1824,6 +1994,21 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     onChange={(e) =>
                       setShortAnswerText(currentQuestion.id, e.target.value)
                     }
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'Enter' &&
+                        studyMode === 'practice' &&
+                        !isCurrentCheckedInPractice &&
+                        currentIsAnswered
+                      ) {
+                        e.preventDefault();
+                        setCheckedQuestionIds((prev) => {
+                          const next = new Set(prev);
+                          next.add(currentQuestion.id);
+                          return next;
+                        });
+                      }
+                    }}
                     placeholder="Ví dụ: 900 hoặc 8,2"
                     className="mt-2 min-h-[46px] w-full max-w-sm rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-4 py-3 font-mono text-base text-[var(--color-ink)] focus:border-[var(--color-rose-med)] focus:outline-none disabled:opacity-80"
                   />
@@ -1986,8 +2171,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
           </div>
         </div>
 
-        {/* Right: Desktop Question Palette */}
-        <aside className="hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5 lg:col-span-4 lg:block">
+        {/* Right: Desktop Question Palette (sticky & scrollable for 150+ questions) */}
+        <aside className="hidden rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-5 lg:col-span-4 lg:sticky lg:top-20 lg:block lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto">
           <h2 className="font-display text-lg font-semibold text-[var(--color-ink)]">
             Danh sách câu hỏi
           </h2>

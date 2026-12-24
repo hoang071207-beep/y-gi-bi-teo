@@ -25,6 +25,7 @@ import {
   GRADUATION_STREAK,
   selectQuickClinicQuestions,
 } from '../utils/clinicLogic';
+import { parseStructuredExplanation } from '../utils/aiExplainFormat';
 import { MathText } from './MathText';
 import { EASE_SMOOTH, SPRING_SNAPPY } from './MotionPrimitives';
 
@@ -73,7 +74,7 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [bearError, setBearError] = useState(false);
-  const [explainingId, setExplainingId] = useState<string | null>(null);
+  const [explainingIds, setExplainingIds] = useState<Set<string>>(new Set());
   const [explainErr, setExplainErr] = useState<Record<string, string>>({});
 
   const stats = getClinicStats(mistakes);
@@ -303,16 +304,18 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
             const isGraduated = item.status === 'Đã xuất viện';
             const correctText =
               item.question.type === 'mcq'
-                ? `Đáp án ${item.question.correctOption}: ${
-                    item.question.options?.find(
-                      (o) => o.label === item.question.correctOption
-                    )?.text ?? ''
-                  }`
+                ? item.question.correctOption
+                  ? `Đáp án ${item.question.correctOption}: ${
+                      item.question.options?.find(
+                        (o) => o.label === item.question.correctOption
+                      )?.text ?? ''
+                    }`
+                  : 'Chưa cập nhật'
                 : item.question.type === 'true_false'
                   ? item.question.subItems
                       ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
                       .join(' · ')
-                  : item.question.correctAnswerText;
+                  : item.question.correctAnswerText || 'Chưa cập nhật';
 
             return (
               <motion.article
@@ -400,19 +403,43 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                 </div>
 
                 {(item.note || item.question.explanation) && (
-                  <div className="mt-3 rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--color-ink)]">
+                  <div className="mt-3 space-y-2 rounded-xl bg-[var(--color-surface-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--color-ink)]">
                     {item.note && (
                       <p>
                         <span className="font-semibold">Ghi chú của bạn: </span>
                         {item.note}
                       </p>
                     )}
-                    {item.question.explanation && (
-                      <p className={`${item.note ? 'mt-1' : ''} break-words`}>
-                        <span className="font-semibold">Giải thích: </span>
-                        <MathText text={item.question.explanation} />
-                      </p>
-                    )}
+                    {item.question.explanation && (() => {
+                      const sections = parseStructuredExplanation(item.question.explanation);
+                      const hasLabels = sections.some((s) => Boolean(s.label));
+                      if (!hasLabels) {
+                        return (
+                          <p className="whitespace-pre-line break-words">
+                            <span className="font-semibold">Giải thích: </span>
+                            <MathText text={item.question.explanation} />
+                          </p>
+                        );
+                      }
+                      return (
+                        <div className="space-y-1.5">
+                          {sections.map((sec, sIdx) => (
+                            <div key={sIdx}>
+                              {sec.label && (
+                                <p className="font-semibold text-[var(--color-rose-med)]">
+                                  {sec.label}:
+                                </p>
+                              )}
+                              {sec.lines.map((line, lIdx) => (
+                                <p key={lIdx} className="pl-1">
+                                  <MathText text={line} />
+                                </p>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -440,9 +467,9 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                   {!item.question.explanation && (
                     <button
                       type="button"
-                      disabled={explainingId === item.id}
+                      disabled={explainingIds.has(item.id)}
                       onClick={async () => {
-                        setExplainingId(item.id);
+                        setExplainingIds((prev) => new Set(prev).add(item.id));
                         setExplainErr((p) => ({ ...p, [item.id]: '' }));
                         try {
                           await onExplainCase(item.id);
@@ -455,14 +482,23 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                                 : 'Không thể tạo giải thích.',
                           }));
                         } finally {
-                          setExplainingId(null);
+                          setExplainingIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(item.id);
+                            return next;
+                          });
                         }
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-soft)] disabled:opacity-50 whitespace-nowrap"
                     >
-                      <Sparkles className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
+                      <Sparkles
+                        className={`h-3.5 w-3.5 text-[var(--color-rose-med)] ${
+                          explainingIds.has(item.id) ? 'animate-spin' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
                       <span>
-                        {explainingId === item.id ? 'Đang giải thích...' : 'Giải thích bằng AI'}
+                        {explainingIds.has(item.id) ? 'Đang giải thích...' : 'Giải thích bằng AI'}
                       </span>
                     </button>
                   )}

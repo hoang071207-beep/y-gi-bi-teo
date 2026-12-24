@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { ChillMiniPlayer } from './components/ChillMiniPlayer';
 import { EASE_SMOOTH } from './components/MotionPrimitives';
@@ -57,6 +57,8 @@ import {
 } from './utils/aiExplainCache';
 import { buildOptionsContext } from './utils/aiExplainFormat';
 import { mergeSeedItemsById } from './utils/seedMerge';
+import { validateBackupPayload } from './utils/backupValidation';
+import { buildAiRequestHeaders } from './utils/aiKeyStorage';
 import {
   resolveMatchingAttemptResult,
   shouldClearAttemptOnStartQuiz,
@@ -137,6 +139,7 @@ function loadInitialBackupMeta(
 }
 
 const SESSION_TAB_KEY = 'tramony_active_tab_session_v1';
+const SESSION_CLINIC_PACK_KEY = 'tramony_active_clinic_pack_v1';
 
 export default function App() {
   const [quizzes, setQuizzes] = useState<QuizPack[]>(() =>
@@ -146,7 +149,20 @@ export default function App() {
     const draft = loadAnyQuizDraft();
     if (!draft) return null;
     const savedList = loadFromStorage(STORAGE_KEYS.quizzes, SEED_QUIZZES);
-    return savedList.find((q) => q.id === draft.quizId) ?? null;
+    const matchedSaved = savedList.find((q) => q.id === draft.quizId);
+    if (matchedSaved) return matchedSaved;
+    try {
+      const rawClinic = window.sessionStorage.getItem(SESSION_CLINIC_PACK_KEY);
+      if (rawClinic) {
+        const clinicPack = JSON.parse(rawClinic) as QuizPack;
+        if (clinicPack && clinicPack.id === draft.quizId) {
+          return clinicPack;
+        }
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+    return null;
   });
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
     try {
@@ -225,6 +241,42 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
+  const storageFullWarnedRef = useRef(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((curr) => (curr === msg ? null : curr));
+    }, 3500);
+  }, []);
+
+  const persistWithQuotaCheck = useCallback(
+    (key: string, value: string) => {
+      const ok = safeSetStorage(key, value);
+      if (!ok && !storageFullWarnedRef.current) {
+        storageFullWarnedRef.current = true;
+        showToast(
+          'Bộ nhớ trình duyệt gần đầy — hãy vào Tổng quan > Xuất file .json để sao lưu dữ liệu.'
+        );
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    try {
+      if (activeQuiz?.sourceType === 'clinic') {
+        window.sessionStorage.setItem(
+          SESSION_CLINIC_PACK_KEY,
+          JSON.stringify(activeQuiz)
+        );
+      } else {
+        window.sessionStorage.removeItem(SESSION_CLINIC_PACK_KEY);
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }, [activeQuiz]);
 
   // Lifted Shift Timer state so switching tabs keeps timer & Góc chill in sync
   const [shiftMinutes, setShiftMinutes] = useState(45);
@@ -320,52 +372,57 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.profile, JSON.stringify(profile));
-  }, [profile]);
+    persistWithQuotaCheck(STORAGE_KEYS.profile, JSON.stringify(profile));
+  }, [profile, persistWithQuotaCheck]);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.quizzes, JSON.stringify(quizzes));
-  }, [quizzes]);
+    persistWithQuotaCheck(STORAGE_KEYS.quizzes, JSON.stringify(quizzes));
+  }, [quizzes, persistWithQuotaCheck]);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.mistakes, JSON.stringify(mistakes));
-  }, [mistakes]);
+    persistWithQuotaCheck(STORAGE_KEYS.mistakes, JSON.stringify(mistakes));
+  }, [mistakes, persistWithQuotaCheck]);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.notes, JSON.stringify(notes));
-  }, [notes]);
+    persistWithQuotaCheck(STORAGE_KEYS.notes, JSON.stringify(notes));
+  }, [notes, persistWithQuotaCheck]);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.flashcards, JSON.stringify(flashcards));
-  }, [flashcards]);
+    persistWithQuotaCheck(STORAGE_KEYS.flashcards, JSON.stringify(flashcards));
+  }, [flashcards, persistWithQuotaCheck]);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.scoreHistory, JSON.stringify(scoreHistory));
-  }, [scoreHistory]);
+    persistWithQuotaCheck(STORAGE_KEYS.scoreHistory, JSON.stringify(scoreHistory));
+  }, [scoreHistory, persistWithQuotaCheck]);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.flagged, JSON.stringify(flaggedQuestions));
-  }, [flaggedQuestions]);
+    persistWithQuotaCheck(STORAGE_KEYS.flagged, JSON.stringify(flaggedQuestions));
+  }, [flaggedQuestions, persistWithQuotaCheck]);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.theme, JSON.stringify(theme));
+    persistWithQuotaCheck(STORAGE_KEYS.theme, JSON.stringify(theme));
     document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#1a1412' : '#fcf9f6');
+    }
+  }, [theme, persistWithQuotaCheck]);
 
   useEffect(() => {
-    safeSetStorage(STORAGE_KEYS.backupMeta, JSON.stringify(backupMeta));
-  }, [backupMeta]);
+    persistWithQuotaCheck(STORAGE_KEYS.backupMeta, JSON.stringify(backupMeta));
+  }, [backupMeta, persistWithQuotaCheck]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.removeItem('tramony_app_passcode_v1');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [activeTab]);
-
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr));
-    }, 3500);
-  }, []);
 
   const savedClinicQuestionIds = useMemo(() => {
     const set = new Set<string>();
@@ -374,6 +431,16 @@ export default function App() {
       set.add(normalizePromptKey(m.question));
     }
     return set;
+  }, [mistakes]);
+
+  const savedClinicMetaMap = useMemo(() => {
+    const map: Record<string, { diagnosis: MistakeDiagnosis; note: string }> = {};
+    for (const m of mistakes) {
+      const entry = { diagnosis: m.diagnosis, note: m.note };
+      map[m.question.id] = entry;
+      map[normalizePromptKey(m.question)] = entry;
+    }
+    return map;
   }, [mistakes]);
 
   const persistedFlaggedIds = useMemo(
@@ -572,6 +639,25 @@ export default function App() {
     setActiveTab('runner');
   };
 
+  const handleRetryWrongQuestions = useCallback(
+    (quiz: QuizPack, wrongQuestions: QuizQuestion[]) => {
+      if (wrongQuestions.length === 0) return;
+      const retryPack: QuizPack = {
+        id: `clinic-retry-${Date.now()}`,
+        title: `Ôn câu sai: ${quiz.title} (${wrongQuestions.length} câu)`,
+        subject: quiz.subject,
+        durationMinutes: Math.max(3, wrongQuestions.length * 2),
+        questions: wrongQuestions,
+        createdAt: new Date().toISOString(),
+        sourceType: 'clinic',
+      };
+      setActiveQuiz(retryPack);
+      setActiveQuizResult(null);
+      setActiveTab('runner');
+    },
+    []
+  );
+
   const handleToggleFlagQuestion = (question: QuizQuestion, quizTitle: string) => {
     setFlaggedQuestions((prev) => {
       const exists = prev.some((f) => f.question.id === question.id);
@@ -609,7 +695,7 @@ export default function App() {
       if (!explanation) {
         const response = await fetch('/api/explain-question', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildAiRequestHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             prompt: question.prompt,
             correctAnswerSummary,
@@ -673,12 +759,14 @@ export default function App() {
       const q = target.question;
       const summary =
         q.type === 'mcq'
-          ? `Đáp án ${q.correctOption}: ${
-              q.options?.find((o) => o.label === q.correctOption)?.text ?? ''
-            }`
+          ? q.correctOption
+            ? `Đáp án ${q.correctOption}: ${
+                q.options?.find((o) => o.label === q.correctOption)?.text ?? ''
+              }`
+            : 'Chưa cập nhật'
           : q.type === 'true_false'
             ? (q.subItems?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`).join(' · ') ?? '')
-            : (q.correctAnswerText ?? '');
+            : (q.correctAnswerText || 'Chưa cập nhật');
       await handleExplainQuestion(q, summary);
     },
     [mistakes, handleExplainQuestion]
@@ -745,29 +833,47 @@ export default function App() {
   const handleImportFlashcardsFromQuiz = (quizId: string) => {
     const pack = quizzes.find((q) => q.id === quizId);
     if (!pack) return;
-    const newCards: FlashcardItem[] = pack.questions.map((q, idx) => {
+    const existingFronts = new Set(
+      flashcards.map((c) => c.front.trim().toLowerCase().replace(/\s+/g, ' '))
+    );
+    const nowIso = new Date().toISOString();
+    const baseTs = Date.now();
+    const newCards: FlashcardItem[] = [];
+
+    pack.questions.forEach((q, idx) => {
+      const frontKey = q.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (existingFronts.has(frontKey)) return;
+      existingFronts.add(frontKey);
+
       let back = '';
       if (q.type === 'mcq') {
         const rightOpt = q.options?.find((o) => o.label === q.correctOption);
-        back = `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`;
+        back = q.correctOption
+          ? `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`
+          : 'Đáp án: Chưa cập nhật';
       } else if (q.type === 'true_false') {
         back =
           q.subItems
             ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
             .join(' · ') ?? '';
       } else {
-        back = `Đáp số: ${q.correctAnswerText ?? ''}`;
+        back = `Đáp số: ${q.correctAnswerText || 'Chưa cập nhật'}`;
       }
       if (q.explanation) back += ` — ${q.explanation}`;
-      return {
-        id: `fc-${Date.now()}-${idx}`,
+      newCards.push({
+        id: `fc-${baseTs}-${idx}`,
         subject: q.subject,
         front: q.prompt,
         back,
         mastered: false,
-        createdAt: new Date().toISOString(),
-      };
+        createdAt: nowIso,
+      });
     });
+
+    if (newCards.length === 0) {
+      showToast(`Tất cả câu hỏi trong "${pack.title}" đều đã có thẻ ghi nhớ.`);
+      return;
+    }
     setFlashcards((prev) => [...newCards, ...prev]);
     showToast(`Đã tạo ${newCards.length} thẻ ghi nhớ từ "${pack.title}".`);
   };
@@ -775,17 +881,27 @@ export default function App() {
   const handleCreateSingleFlashcard = useCallback(
     (question: QuizQuestion, explanationText?: string) => {
       const frontKey = question.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+      const alreadyExists = flashcards.some(
+        (c) => c.front.trim().toLowerCase().replace(/\s+/g, ' ') === frontKey
+      );
+      if (alreadyExists) {
+        showToast('Câu hỏi này đã có trong Thẻ ghi nhớ rồi.');
+        return;
+      }
+
       let back = '';
       if (question.type === 'mcq') {
         const rightOpt = question.options?.find((o) => o.label === question.correctOption);
-        back = `Đáp án ${question.correctOption}: ${rightOpt?.text ?? ''}`;
+        back = question.correctOption
+          ? `Đáp án ${question.correctOption}: ${rightOpt?.text ?? ''}`
+          : 'Đáp án: Chưa cập nhật';
       } else if (question.type === 'true_false') {
         back =
           question.subItems
             ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
             .join(' · ') ?? '';
       } else {
-        back = `Đáp số: ${question.correctAnswerText ?? ''}`;
+        back = `Đáp số: ${question.correctAnswerText || 'Chưa cập nhật'}`;
       }
       const explain = (explanationText ?? question.explanation ?? '').trim();
       if (explain) back += `\n${explain}`;
@@ -809,7 +925,7 @@ export default function App() {
       });
       showToast('Đã tạo 1 thẻ ghi nhớ mới từ câu hỏi & lời giải.');
     },
-    []
+    [flashcards, showToast]
   );
 
   const handleToggleFlashcardMastered = (id: string) => {
@@ -840,14 +956,16 @@ export default function App() {
       let back = '';
       if (q.type === 'mcq') {
         const rightOpt = q.options?.find((o) => o.label === q.correctOption);
-        back = `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`;
+        back = q.correctOption
+          ? `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`
+          : 'Đáp án: Chưa cập nhật';
       } else if (q.type === 'true_false') {
         back =
           q.subItems
             ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
             .join(' · ') ?? '';
       } else {
-        back = `Đáp số: ${q.correctAnswerText ?? ''}`;
+        back = `Đáp số: ${q.correctAnswerText || 'Chưa cập nhật'}`;
       }
       if (item.note) back += ` · Mẹo: ${item.note}`;
       else if (q.explanation) back += ` — ${q.explanation}`;
@@ -870,14 +988,6 @@ export default function App() {
     showToast(`Đã tạo ${newCards.length} thẻ ghi nhớ từ Bệnh án lỗi sai.`);
   };
 
-  const handleRecordShiftComplete = useCallback((minutes: number) => {
-    setProfile((prev) => ({
-      ...prev,
-      completedShifts: prev.completedShifts + 1,
-      totalFocusMinutes: prev.totalFocusMinutes + minutes,
-    }));
-  }, []);
-
   const handleExportBackup = () => {
     const exportedAt = new Date().toISOString();
     const payload = {
@@ -898,8 +1008,10 @@ export default function App() {
     const link = document.createElement('a');
     link.href = url;
     link.download = 'tram-on-y-du-lieu-on-thi.json';
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     setBackupMeta((prev) => ({
       trackingStartedAt: prev.trackingStartedAt || exportedAt,
       lastBackupAt: exportedAt,
@@ -911,7 +1023,12 @@ export default function App() {
   const handleImportBackup = async (file: File) => {
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as {
+      const validation = validateBackupPayload(JSON.parse(text));
+      if (!validation.ok) {
+        showToast(validation.error);
+        return;
+      }
+      const parsed = validation.data as unknown as {
         profile?: StudyProfile;
         quizzes?: QuizPack[];
         mistakes?: MistakeCase[];
@@ -923,7 +1040,14 @@ export default function App() {
       if (parsed.profile) {
         setProfile({ ...INITIAL_STUDY_PROFILE, ...parsed.profile });
       }
-      if (Array.isArray(parsed.quizzes)) setQuizzes(parsed.quizzes);
+      if (Array.isArray(parsed.quizzes)) {
+        setQuizzes(parsed.quizzes);
+        if (activeQuiz && !parsed.quizzes.some((q) => q.id === activeQuiz.id)) {
+          setActiveQuiz(null);
+        }
+      }
+      setActiveQuizResult(null);
+      clearQuizDraft();
       if (Array.isArray(parsed.mistakes)) setMistakes(parsed.mistakes);
       if (Array.isArray(parsed.notes)) setNotes(parsed.notes);
       if (Array.isArray(parsed.flashcards)) setFlashcards(parsed.flashcards);
@@ -972,7 +1096,17 @@ export default function App() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  if ('serviceWorker' in navigator) {
+                    void navigator.serviceWorker
+                      .getRegistration()
+                      .then((reg) => reg?.update())
+                      .catch(() => {})
+                      .finally(() => window.location.reload());
+                  } else {
+                    window.location.reload();
+                  }
+                }}
                 className="rounded-lg bg-[var(--color-rose-med)] px-3 py-1 font-semibold text-white hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
               >
                 Tải lại ngay
@@ -1063,12 +1197,14 @@ export default function App() {
             allQuizzes={quizzes}
             onSelectQuiz={handleStartQuizById}
             onFinishAttempt={handleFinishAttempt}
+            onRetryWrongQuestions={handleRetryWrongQuestions}
             savedAttemptResult={resolveMatchingAttemptResult(activeQuiz, activeQuizResult)}
             onClearAttemptResult={() => setActiveQuizResult(null)}
             onSaveToClinic={handleSaveToClinic}
             onRemoveFromClinic={handleRemoveFromClinic}
             onSaveManyToClinic={handleSaveManyToClinic}
             savedClinicQuestionIds={savedClinicQuestionIds}
+            savedClinicMetaMap={savedClinicMetaMap}
             onExplainQuestion={handleExplainQuestion}
             onCreateSingleFlashcard={handleCreateSingleFlashcard}
             onOpenStudio={() => setActiveTab('studio')}

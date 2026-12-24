@@ -27,6 +27,7 @@ export interface QuizQuestion {
   correctAnswerText?: string;
   explanation?: string;
   subject: Subject;
+  answerMissing?: boolean;
 }
 
 export interface QuizPack {

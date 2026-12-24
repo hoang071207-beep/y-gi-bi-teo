@@ -19,6 +19,23 @@ export interface ParseQuizResult {
 const OPTION_LABELS: OptionLabel[] = ['A', 'B', 'C', 'D'];
 const SUB_LABELS: SubItemLabel[] = ['a', 'b', 'c', 'd'];
 
+const CIRCLED_LETTER_MAP: Record<string, string> = {
+  'Ⓐ': 'A',
+  'Ⓑ': 'B',
+  'Ⓒ': 'C',
+  'Ⓓ': 'D',
+  'ⓐ': 'a',
+  'ⓑ': 'b',
+  'ⓒ': 'c',
+  'ⓓ': 'd',
+};
+
+function normalizeCircledChars(input: string): string {
+  return input
+    .replace(/[ⒶⒷⒸⒹⓐⓑⓒⓓ]/gu, (ch) => CIRCLED_LETTER_MAP[ch] ?? ch)
+    .replace(/([ABCDabcd])[\u20DD\u20DE\u20DF]/gu, '$1');
+}
+
 export function detectSubjectFromText(text: string): Subject {
   const lower = text.toLowerCase();
   const bioKeywords = [
@@ -83,7 +100,13 @@ export function detectSubjectFromText(text: string): Subject {
   ];
 
   const countHits = (words: string[]) =>
-    words.reduce((sum, kw) => (lower.includes(kw) ? sum + 1 : sum), 0);
+    words.reduce((sum, kw) => {
+      if (kw.length <= 4 && /^[a-z0-9]+$/i.test(kw)) {
+        const re = new RegExp(`(^|[^a-zà-ỹ0-9])${kw}(?=$|[^a-zà-ỹ0-9])`, 'i');
+        return re.test(lower) ? sum + 1 : sum;
+      }
+      return lower.includes(kw) ? sum + 1 : sum;
+    }, 0);
 
   const bio = countHits(bioKeywords);
   const chem = countHits(chemKeywords);
@@ -98,10 +121,11 @@ export function detectSubjectFromText(text: string): Subject {
 
 function normalizeSubject(raw?: string, fallbackText = ''): Subject {
   if (!raw) return detectSubjectFromText(fallbackText);
-  const lower = raw.toLowerCase();
+  const lower = raw.trim().toLowerCase();
   if (lower.includes('sinh')) return 'Sinh học';
   if (lower.includes('hóa') || lower.includes('hoa')) return 'Hóa học';
   if (lower.includes('toán') || lower.includes('toan')) return 'Toán học';
+  if (lower === 'khác' || lower === 'other') return 'Khác';
   return detectSubjectFromText(fallbackText);
 }
 
@@ -195,12 +219,14 @@ function tryParseJsonQuiz(rawText: string, defaultTitle: string): ParseQuizResul
           };
         });
 
-        const rawAns = String(rec.correctOption ?? rec.answer ?? 'A')
+        const rawAns = String(rec.correctOption ?? rec.answer ?? '')
           .trim()
           .toUpperCase();
-        const correctOption = OPTION_LABELS.includes(rawAns as OptionLabel)
-          ? (rawAns as OptionLabel)
-          : 'A';
+        const hasValidMcqAns = OPTION_LABELS.includes(rawAns as OptionLabel);
+        const correctOption = hasValidMcqAns ? (rawAns as OptionLabel) : undefined;
+        if (!hasValidMcqAns) {
+          warnings.push(`Câu ${idx + 1} trong JSON chưa có đáp án đúng.`);
+        }
 
         questions.push({
           id: makeId(idx),
@@ -208,6 +234,7 @@ function tryParseJsonQuiz(rawText: string, defaultTitle: string): ParseQuizResul
           prompt,
           options,
           correctOption,
+          answerMissing: !hasValidMcqAns || undefined,
           explanation,
           subject,
         });
@@ -215,17 +242,17 @@ function tryParseJsonQuiz(rawText: string, defaultTitle: string): ParseQuizResul
       }
 
       const answerText = String(rec.correctAnswerText ?? rec.answer ?? '').trim();
-      if (answerText) {
-        questions.push({
-          id: makeId(idx),
-          type: 'short_answer',
-          prompt,
-          correctAnswerText: answerText,
-          explanation,
-          subject,
-        });
-      } else {
-        warnings.push(`Câu ${idx + 1} trong JSON chưa đủ đáp án hoặc lựa chọn.`);
+      questions.push({
+        id: makeId(idx),
+        type: 'short_answer',
+        prompt,
+        correctAnswerText: answerText,
+        answerMissing: !answerText || undefined,
+        explanation,
+        subject,
+      });
+      if (!answerText) {
+        warnings.push(`Câu ${idx + 1} (Trả lời ngắn) trong JSON chưa có đáp số.`);
       }
     });
 
@@ -310,6 +337,27 @@ function tryParseCsvQuiz(rawText: string, defaultTitle: string): ParseQuizResult
         type: 'short_answer',
         prompt,
         correctAnswerText: ans,
+        answerMissing: !ans || undefined,
+        explanation,
+        subject: detectSubjectFromText(prompt),
+      });
+    } else if (hasTypeCol && firstLower === 'true_false' && optA && optB) {
+      const subTexts = [optA, optB, optC, optD].filter(Boolean);
+      const tfSeq = parseTrueFalseSequence(ans);
+      const subItems: TrueFalseSubItem[] = subTexts.map((txt, sIdx) => ({
+        label: SUB_LABELS[sIdx] ?? 'a',
+        text: txt,
+        isTrue: tfSeq && tfSeq[sIdx] !== undefined ? tfSeq[sIdx] : true,
+      }));
+      if (!tfSeq) {
+        warnings.push(`Dòng ${i + 1} (Đúng/Sai): chưa đọc được chuỗi Đ/S từ "${ans}".`);
+      }
+      questions.push({
+        id: makeId(i),
+        type: 'true_false',
+        prompt,
+        subItems,
+        answerMissing: !tfSeq || undefined,
         explanation,
         subject: detectSubjectFromText(prompt),
       });
@@ -321,9 +369,10 @@ function tryParseCsvQuiz(rawText: string, defaultTitle: string): ParseQuizResult
       if (optC) options.push({ label: 'C', text: optC });
       if (optD) options.push({ label: 'D', text: optD });
       const upperAns = ans.toUpperCase() as OptionLabel;
-      const correctOption = OPTION_LABELS.includes(upperAns) ? upperAns : 'A';
-      if (!OPTION_LABELS.includes(upperAns)) {
-        warnings.push(`Dòng ${i + 1}: không nhận diện được đáp án "${ans}", tạm đặt A.`);
+      const hasValid = OPTION_LABELS.includes(upperAns);
+      const correctOption = hasValid ? upperAns : undefined;
+      if (!hasValid) {
+        warnings.push(`Dòng ${i + 1}: không nhận diện được đáp án "${ans}".`);
       }
       questions.push({
         id: makeId(i),
@@ -331,6 +380,7 @@ function tryParseCsvQuiz(rawText: string, defaultTitle: string): ParseQuizResult
         prompt,
         options,
         correctOption,
+        answerMissing: !hasValid || undefined,
         explanation,
         subject: detectSubjectFromText(prompt),
       });
@@ -357,34 +407,58 @@ interface KeyEntry {
 
 function parseTrueFalseSequence(raw: string): boolean[] | null {
   const cleaned = raw
-    .replace(/([abcd])\s*[\).:\-]\s*/gi, '')
+    .trim()
+    .replace(/(?<![\p{L}\p{N}])([abcd])\s*[\).:\-]\s*/giu, '')
     .replace(/đúng/gi, 'Đ')
     .replace(/sai/gi, 'S')
     .replace(/true/gi, 'Đ')
     .replace(/false/gi, 'S')
     .toUpperCase();
 
+  // Only accept strings made purely of T/F tokens separated by - , / | – or whitespace
+  if (!/^[ĐDTSF]+(?:[\s\-,/|–.;]+[ĐDTSF]+)*[\s.;]*$/.test(cleaned)) return null;
   const tokens = cleaned.match(/[ĐDTSF]/g);
   if (!tokens || tokens.length < 2) return null;
   return tokens.slice(0, 4).map((t) => t === 'Đ' || t === 'D' || t === 'T');
 }
 
-function extractBottomAnswerKey(answerSection: string): Map<number, KeyEntry> {
-  const map = new Map<number, KeyEntry>();
-  if (!answerSection.trim()) return map;
+interface ExtractedBottomKeys {
+  bySection: Map<string, KeyEntry>;
+  flat: Map<number, KeyEntry>;
+  sectionCount: number;
+}
+
+function extractBottomAnswerKey(answerSection: string): ExtractedBottomKeys {
+  const bySection = new Map<string, KeyEntry>();
+  const flat = new Map<number, KeyEntry>();
+  if (!answerSection.trim()) {
+    return { bySection, flat, sectionCount: 0 };
+  }
+
+  let keySection = 1;
+  let prevNum = 0;
+
+  const recordKey = (qNum: number, entry: KeyEntry) => {
+    if (prevNum > 0 && qNum <= prevNum) {
+      keySection += 1;
+    }
+    prevNum = qNum;
+    bySection.set(`${keySection}:${qNum}`, entry);
+    if (!flat.has(qNum)) flat.set(qNum, entry);
+  };
 
   // Match Markdown tables like | 1 | A | or | Câu 1 | Đ-S-Đ-S |
   const tableRowRegex = /\|\s*(?:Câu\s*)?(\d+)\s*\|\s*([^|\n]+)\|/gi;
   let tableMatch: RegExpExecArray | null;
   while ((tableMatch = tableRowRegex.exec(answerSection)) !== null) {
     const qNum = Number(tableMatch[1]);
-    const val = tableMatch[2].trim();
+    const val = normalizeCircledChars(tableMatch[2].trim()).replace(/^\(([ABCD])\)$/i, '$1');
     if (/^[ABCD]$/i.test(val)) {
-      map.set(qNum, { mcq: val.toUpperCase() as OptionLabel });
+      recordKey(qNum, { mcq: val.toUpperCase() as OptionLabel });
     } else {
       const tf = parseTrueFalseSequence(val);
-      if (tf) map.set(qNum, { tf });
-      else if (val) map.set(qNum, { short: val });
+      if (tf) recordKey(qNum, { tf });
+      else if (val) recordKey(qNum, { short: val });
     }
   }
 
@@ -394,14 +468,28 @@ function extractBottomAnswerKey(answerSection: string): Map<number, KeyEntry> {
     const trimmed = line.trim();
     if (!trimmed) continue;
 
+    if (
+      /^(?:#+\s*)?(?:phần|part|bài\s+tập(?:\s+trắc\s+nghiệm)?)\s+(?:[ivxlcdm]+|\d+)\b/i.test(
+        trimmed
+      )
+    ) {
+      if (prevNum > 0) {
+        keySection += 1;
+        prevNum = 0;
+      }
+      continue;
+    }
+
     // Single-line multi-pair MCQ key e.g. "1.A 2.C 3.B 4.D" or "1A 2B 3C 4D"
     const multiMcqMatches = [
-      ...trimmed.matchAll(/(?:^|[\s,;])(?:Câu\s*)?(\d{1,3})\s*[\.:\-\)]?\s*([ABCD])(?=$|[\s,;])/gi),
+      ...normalizeCircledChars(trimmed).matchAll(
+        /(?:^|[\s,;])(?:Câu\s*)?(\d{1,3})\s*[\.:\-\)]?\s*(?:\(([ABCD])\)|([ABCD]))(?=$|[\s,;])/gi
+      ),
     ];
     if (multiMcqMatches.length >= 2) {
       for (const m of multiMcqMatches) {
         const qNum = Number(m[1]);
-        map.set(qNum, { mcq: m[2].toUpperCase() as OptionLabel });
+        recordKey(qNum, { mcq: (m[2] ?? m[3]).toUpperCase() as OptionLabel });
       }
       continue;
     }
@@ -412,24 +500,84 @@ function extractBottomAnswerKey(answerSection: string): Map<number, KeyEntry> {
       const qNum = Number(lineMatch[1]);
       const rest = lineMatch[2].trim();
       const [ansPart, ...explParts] = rest.split(/(?:Giải thích|Lời giải|HD)\s*[:\-]/i);
-      const cleanAns = ansPart.trim();
+      const cleanAns = normalizeCircledChars(ansPart.trim()).replace(/^\(([ABCD])\)$/i, '$1');
       const expl = explParts.join(' ').trim() || undefined;
 
-      if (/^[ABCD](?:\b|$)/i.test(cleanAns)) {
-        map.set(qNum, { mcq: cleanAns[0].toUpperCase() as OptionLabel, explanation: expl });
+      const tf = parseTrueFalseSequence(cleanAns);
+      if (tf && tf.length >= 2) {
+        recordKey(qNum, { tf, explanation: expl });
       } else {
-        const tf = parseTrueFalseSequence(cleanAns);
-        if (tf && tf.length >= 2) {
-          map.set(qNum, { tf, explanation: expl });
+        if (/^[ABCD](?![\p{L}\p{N}])(?!\s*\))/iu.test(cleanAns)) {
+          recordKey(qNum, { mcq: cleanAns[0].toUpperCase() as OptionLabel, explanation: expl });
         } else if (cleanAns) {
-          map.set(qNum, { short: cleanAns, explanation: expl });
+          recordKey(qNum, { short: cleanAns, explanation: expl });
         }
       }
     }
   }
 
-  return map;
+  return { bySection, flat, sectionCount: bySection.size > 0 ? keySection : 0 };
 }
+
+const SECTION_DIVIDER_RE =
+  /^(?:bài\s+tập\s+trắc\s+nghiệm\s+\d+|(?:phần|chương|mục)\s+(?:[ivxlcdm]+|\d+)\s*(?:[:.\-–(]|$)|đề\s+(?:số\s*)?\d+\b|tổng\s+hợp\s+\d+\s+câu\b)/i;
+
+function isSectionDividerLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.length > 100) return false;
+  if (SECTION_DIVIDER_RE.test(trimmed)) return true;
+  if (/^[-=─━]{4,}$/.test(trimmed)) return true;
+  return false;
+}
+
+function cleanOptionAndDetectCorrect(raw: string): {
+  text: string;
+  markedCorrect: boolean;
+} {
+  let text = raw.trim();
+  let markedCorrect = false;
+
+  // Leading check/arrow markers right after option label (e.g. "b. ✅ Nội dung")
+  if (/^(?:[✅✔✓☑●→]|\[x\])\s*/i.test(text)) {
+    markedCorrect = true;
+    text = text.replace(/^(?:[✅✔✓☑●→]|\[x\])\s*/i, '').trim();
+  }
+
+  // Trailing markers & system notes (e.g. "Nội dung ✅ (Đáp án theo hệ thống)", "Nội dung *", "Nội dung ✔")
+  const trailingNoteRe =
+    /\s*(?:[✅✔✓☑●]+\s*(?:\([^)]*(?:đáp\s*án|hệ\s*thống|đúng|chọn)[^)]*\))?|\((?:đáp\s*án(?:\s+đúng|\s+theo\s+hệ\s*thống)?|chọn)\)|\[x\]|\*)\s*$/iu;
+
+  while (trailingNoteRe.test(text)) {
+    markedCorrect = true;
+    text = text.replace(trailingNoteRe, '').trim();
+  }
+
+  // Handle reversed order: "(Đáp án theo hệ thống) ✅" or lingering checkmark
+  if (/[✅✔✓☑]/.test(text)) {
+    markedCorrect = true;
+    text = text.replace(/[✅✔✓☑]+/gu, '').replace(/\s{2,}/g, ' ').trim();
+  }
+
+  return { text, markedCorrect };
+}
+
+function extractDocumentTitle(prefixText: string, defaultTitle: string): string {
+  const isGeneric =
+    !defaultTitle.trim() ||
+    defaultTitle.trim() === 'Bài kiểm tra mới' ||
+    defaultTitle.trim() === 'Đề ôn tập mới';
+  if (!isGeneric) return defaultTitle;
+
+  const lines = prefixText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 6 && l.length <= 140 && !/^[-=─━]{3,}$/.test(l));
+
+  return lines[0] || defaultTitle;
+}
+
+const CLASSIC_MCQ_PHRASE_RE =
+  /(?:cả\s+[a-d](?:\s*,\s*[a-d])*\s+và\s+[a-d]|tất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý)\s+(?:trên\s+)?đều\s+đúng|cả\s+3\s+đáp\s+án|cả\s+hai\s+đáp\s+án|không\s+có\s+đáp\s+án\s+nào\s+đúng)/i;
 
 const NON_OPTION_PREFIX_WORDS =
   /\b(?:vitamin|nhóm|máu|chất|loại|hệ|dạng|phần|mục|bảng|hình|kiểu|câu|ý|điểm|hạng|mặt|bên)$/i;
@@ -439,26 +587,34 @@ function splitInlineMcqOptions(text: string): string[] {
   const result: string[] = [];
 
   for (const rawLine of rawLines) {
-    const hasA = /(?:^|[ \t])\*?(?:\[A\]|A\s*[\.\):\-])[ \t]+/.test(rawLine);
-    const hasB = /[ \t]+\*?(?:\[B\]|B\s*[\.\):\-])[ \t]+/.test(rawLine);
-    const hasC = /[ \t]+\*?(?:\[C\]|C\s*[\.\):\-])[ \t]+/.test(rawLine);
-    const hasD = /[ \t]+\*?(?:\[D\]|D\s*[\.\):\-])[ \t]+/.test(rawLine);
-    const startsWithB = /^\s*\*?(?:\[B\]|B\s*[\.\):\-])[ \t]+/.test(rawLine);
-    const startsWithC = /^\s*\*?(?:\[C\]|C\s*[\.\):\-])[ \t]+/.test(rawLine);
+    const hasUpperA = /(?:^|[ \t])[*✅✔✓☑→]?(?:Ⓐ\.?|[ABCD][\u20DD\u20DE\u20DF]\.?|(?:\[\[?|[(]{1,2})A(?:\]\]?|[)]{1,2})\.?|A\s*[\.\):\-])[ \t]+/u.test(rawLine);
+    const hasUpperB = /[ \t]+[*✅✔✓☑→]?(?:Ⓑ\.?|[ABCD][\u20DD\u20DE\u20DF]\.?|(?:\[\[?|[(]{1,2})B(?:\]\]?|[)]{1,2})\.?|B\s*[\.\):\-])[ \t]+/u.test(rawLine);
+    const hasUpperC = /[ \t]+[*✅✔✓☑→]?(?:Ⓒ\.?|[ABCD][\u20DD\u20DE\u20DF]\.?|(?:\[\[?|[(]{1,2})C(?:\]\]?|[)]{1,2})\.?|C\s*[\.\):\-])[ \t]+/u.test(rawLine);
+    const hasUpperD = /[ \t]+[*✅✔✓☑→]?(?:Ⓓ\.?|[ABCD][\u20DD\u20DE\u20DF]\.?|(?:\[\[?|[(]{1,2})D(?:\]\]?|[)]{1,2})\.?|D\s*[\.\):\-])[ \t]+/u.test(rawLine);
+    const startsUpperB = /^\s*[*✅✔✓☑→]?(?:Ⓑ\.?|B[\u20DD\u20DE\u20DF]\.?|(?:\[\[?|[(]{1,2})B(?:\]\]?|[)]{1,2})\.?|B\s*[\.\):\-])[ \t]+/u.test(rawLine);
+    const startsUpperC = /^\s*[*✅✔✓☑→]?(?:Ⓒ\.?|C[\u20DD\u20DE\u20DF]\.?|(?:\[\[?|[(]{1,2})C(?:\]\]?|[)]{1,2})\.?|C\s*[\.\):\-])[ \t]+/u.test(rawLine);
 
-    const shouldSplit =
-      (hasA && hasB) ||
-      (startsWithC && hasD) ||
-      (startsWithB && hasC && hasD);
+    const hasLowerA = /(?:^|[ \t])[*✅✔✓☑→]?(?:ⓐ\.?|a[\u20DD\u20DE\u20DF]\.?|a\s*\.)[ \t]+/u.test(rawLine);
+    const hasLowerB = /[ \t]+[*✅✔✓☑→]?(?:ⓑ\.?|b[\u20DD\u20DE\u20DF]\.?|b\s*\.)[ \t]+/u.test(rawLine);
+    const hasLowerC = /[ \t]+[*✅✔✓☑→]?(?:ⓒ\.?|c[\u20DD\u20DE\u20DF]\.?|c\s*\.)[ \t]+/u.test(rawLine);
+    const hasLowerD = /[ \t]+[*✅✔✓☑→]?(?:ⓓ\.?|d[\u20DD\u20DE\u20DF]\.?|d\s*\.)[ \t]+/u.test(rawLine);
 
-    if (!shouldSplit) {
+    const shouldSplitUpper =
+      (hasUpperA && hasUpperB) ||
+      (startsUpperC && hasUpperD) ||
+      (startsUpperB && hasUpperC && hasUpperD);
+    const shouldSplitLower = hasLowerA && hasLowerB && (hasLowerC || hasLowerD);
+
+    if (!shouldSplitUpper && !shouldSplitLower) {
       result.push(rawLine);
       continue;
     }
 
     const parts: string[] = [];
     let currentStart = 0;
-    const markerRegex = /([ \t]+)(\*?(?:\[([ABCD])\]|([ABCD])\s*[\.\):\-]))[ \t]+/g;
+    const markerRegex = shouldSplitUpper
+      ? /([ \t]+)([*✅✔✓☑→]?(?:[ⒶⒷⒸⒹ]\.?|(?:[ABCD][\u20DD\u20DE\u20DF])\.?|\(\(([ABCD])\)\)\.?|\(([ABCD])\)\.?|\[([ABCD])\]|([ABCD])\s*[\.\):\-]))[ \t]+/gu
+      : /([ \t]+)([*✅✔✓☑→]?(?:[ⓐⓑⓒⓓ]\.?|[abcd][\u20DD\u20DE\u20DF]\.?|([abcd])\s*\.))[ \t]+/gu;
     let m: RegExpExecArray | null;
     while ((m = markerRegex.exec(rawLine)) !== null) {
       const space = m[1];
@@ -512,11 +668,20 @@ export function parseQuizText(rawText: string, defaultTitle = 'Bài kiểm tra m
   const bottomKeyMap = extractBottomAnswerKey(answerSection);
 
   // Split into question blocks using Câu X / Bài X / Question X / numeric 1.
-  const qHeaderRegex = /(?:^|\n)\s*(?:(?:Câu|Bài|Question)\s+(\d{1,3})\s*[:\.\-\)]?|(\d{1,3})\s*[\.\)])\s+/gi;
+  const qHeaderRegex =
+    /(?:^|\n)\s*(?:\*\*|__)?(?:(?:Câu|Bài|Question)\s+(\d{1,3})(?:\s*[:\.\-\)](?:\*\*|__)?\s*|(?:\*\*|__)\s*|\s+)|(\d{1,3})\s*[\.\)]\s+)/gi;
   const markers: Array<{ index: number; end: number; num: number }> = [];
+  let lastWasNumeric = false;
   let m: RegExpExecArray | null;
   while ((m = qHeaderRegex.exec(questionsBody)) !== null) {
     const num = Number(m[1] ?? m[2]);
+    if (m[1] === undefined) {
+      // Numeric "1." header: only a new question after a blank line or when it is the expected next number
+      const blankBefore = m.index === 0 || /\n[ \t\r]*\n/.test(m[0].slice(0, m[0].search(/\d/))) || /\n[ \t\r]*$/.test(questionsBody.slice(0, m.index));
+      const prevNum = markers.length > 0 ? markers[markers.length - 1].num : undefined;
+      if (!blankBefore && prevNum !== undefined && (!lastWasNumeric || num !== prevNum + 1)) continue;
+    }
+    lastWasNumeric = m[1] === undefined;
     markers.push({
       index: m.index,
       end: m.index + m[0].length,
@@ -540,13 +705,39 @@ export function parseQuizText(rawText: string, defaultTitle = 'Bài kiểm tra m
     };
   }
 
+  const resolvedTitle =
+    markers.length > 0
+      ? extractDocumentTitle(questionsBody.slice(0, markers[0].index), defaultTitle)
+      : defaultTitle;
+
+  let questionSection = 1;
+  let prevMarkerNum = 0;
+
   for (let i = 0; i < markers.length; i++) {
     const current = markers[i];
     const next = markers[i + 1];
+
+    if (i > 0) {
+      const between = questionsBody.slice(markers[i - 1].end, current.index);
+      const hasSectionHeading = /(?:^|\n)\s*(?:#+\s*)?(?:PHẦN|PART)\s+(?:[IVXLCDM]+|\d+)\b/i.test(
+        between
+      );
+      if (hasSectionHeading || current.num <= prevMarkerNum) {
+        questionSection += 1;
+      }
+    }
+    prevMarkerNum = current.num;
+
     const blockRaw = questionsBody.slice(current.end, next ? next.index : undefined).trim();
     if (!blockRaw) continue;
 
-    const keyFromBottom = bottomKeyMap.get(current.num);
+    const keyFromBottom =
+      bottomKeyMap.bySection.get(`${questionSection}:${current.num}`) ??
+      (bottomKeyMap.sectionCount <= 1
+        ? questionSection > 1
+          ? bottomKeyMap.flat.get(i + 1)
+          : bottomKeyMap.flat.get(current.num)
+        : undefined);
 
     // Extract inline explanation if present
     let blockWithoutExpl = blockRaw;
@@ -573,22 +764,42 @@ export function parseQuizText(rawText: string, defaultTitle = 'Bài kiểm tra m
 
     const lines = splitInlineMcqOptions(blockWithoutExpl)
       .map((l) => l.trim())
-      .filter(Boolean);
+      .filter((l) => Boolean(l) && !isSectionDividerLine(l));
 
-    // Detect MCQ options A. / B. / C. / D. (with optional leading * or [x])
+    // Detect uppercase MCQ options A. / B. / C. / D. (including circled Ⓐ, A⃝, ((A)), or sole (A))
     const mcqOptions: McqOption[] = [];
     let starredOption: OptionLabel | undefined;
+    const circledMcqLabels: OptionLabel[] = [];
+    const parenMcqLabels: OptionLabel[] = [];
     const promptLinesMcq: string[] = [];
 
-    // Detect True/False sub-items a) / b) / c) / d)
-    const tfSubItems: TrueFalseSubItem[] = [];
-    const promptLinesTf: string[] = [];
+    // Detect lowercase items a. / *b. / c. / d. OR True/False sub-items a) / b) / c) / d)
+    const lowerItems: Array<{
+      label: SubItemLabel;
+      text: string;
+      isTrue: boolean;
+      hasInlineBool: boolean;
+      markedCorrect: boolean;
+      isCircled: boolean;
+      sep: string;
+    }> = [];
 
     for (const line of lines) {
-      const optMatch = line.match(/^(\*)?\s*(?:\[([ABCD])\]|([ABCD])\s*[\.\):\-])\s*(.+)$/);
+      const optMatch = line.match(
+        /^(\*|[✅✔✓☑●→]|\[x\])?\s*(?:([ⒶⒷⒸⒹ])\.?|([ABCD])[\u20DD\u20DE\u20DF]\.?|\(\(([ABCD])\)\)\.?|\(([ABCD])\)\.?|\[([ABCD])\]|([ABCD])\s*([.):-]))\s*(.+)$/u
+      );
       if (optMatch) {
-        const isStarred = Boolean(optMatch[1]);
-        const label = (optMatch[2] ?? optMatch[3]).toUpperCase() as OptionLabel;
+        const hasLeadingCorrect = Boolean(optMatch[1]);
+        const rawCircledGlyph = optMatch[2] || optMatch[3] || optMatch[4];
+        const rawSingleParen = optMatch[5];
+        const rawLabel =
+          CIRCLED_LETTER_MAP[optMatch[2] ?? ''] ??
+          optMatch[3] ??
+          optMatch[4] ??
+          optMatch[5] ??
+          optMatch[6] ??
+          optMatch[7];
+        const label = rawLabel.toUpperCase() as OptionLabel;
         const alreadyHasLabel = mcqOptions.some((o) => o.label === label);
         const validStartOrSequence =
           label === 'A' ||
@@ -597,63 +808,153 @@ export function parseQuizText(rawText: string, defaultTitle = 'Bài kiểm tra m
           (label === 'D' && mcqOptions.some((o) => o.label === 'C'));
 
         if (!alreadyHasLabel && validStartOrSequence) {
-          let text = optMatch[4].trim();
-          if (text.endsWith('*')) {
-            text = text.slice(0, -1).trim();
+          const cleaned = cleanOptionAndDetectCorrect(optMatch[9]);
+          if (hasLeadingCorrect || cleaned.markedCorrect) {
             starredOption = label;
           }
-          if (isStarred) starredOption = label;
-          mcqOptions.push({ label, text });
+          if (rawCircledGlyph) circledMcqLabels.push(label);
+          if (rawSingleParen) parenMcqLabels.push(label);
+          mcqOptions.push({ label, text: cleaned.text });
           continue;
         }
       }
 
-      const subMatch = line.match(/^([abcd])\s*[\)\.\:\-]\s*(.+)$/i);
-      if (subMatch && line[0] === line[0].toLowerCase()) {
-        const label = subMatch[1].toLowerCase() as SubItemLabel;
-        const alreadyHasSub = tfSubItems.some((s) => s.label === label);
+      const subMatch = line.match(
+        /^(\*|[✅✔✓☑●→]|\[x\])?\s*(?:([ⓐⓑⓒⓓ])\.?|([abcd])[\u20DD\u20DE\u20DF]\.?|\(\(([abcd])\)\)\.?|\[([abcd])\]|([abcd])\s*([).:-]))\s*(.+)$/u
+      );
+      if (subMatch && mcqOptions.length === 0) {
+        const hasLeadingCorrect = Boolean(subMatch[1]);
+        const isCircledSub = Boolean(subMatch[2] || subMatch[3] || subMatch[4]);
+        const rawSubLabel =
+          CIRCLED_LETTER_MAP[subMatch[2] ?? ''] ??
+          subMatch[3] ??
+          subMatch[4] ??
+          subMatch[5] ??
+          subMatch[6];
+        const label = rawSubLabel.toLowerCase() as SubItemLabel;
+        const sep = subMatch[7] ?? '.';
+        const alreadyHasSub = lowerItems.some((s) => s.label === label);
         const validSubSequence =
           label === 'a' ||
-          (label === 'b' && tfSubItems.some((s) => s.label === 'a')) ||
-          (label === 'c' && tfSubItems.some((s) => s.label === 'b')) ||
-          (label === 'd' && tfSubItems.some((s) => s.label === 'c'));
+          (label === 'b' && lowerItems.some((s) => s.label === 'a')) ||
+          (label === 'c' && lowerItems.some((s) => s.label === 'b')) ||
+          (label === 'd' && lowerItems.some((s) => s.label === 'c'));
 
         if (!alreadyHasSub && validSubSequence) {
-          let text = subMatch[2].trim();
+          let rawBody = subMatch[8].trim();
           let inlineBool: boolean | undefined;
-          const tailBoolMatch = text.match(/\((Đúng|Sai|Đ|S|True|False)\)\s*$/i);
+          const tailBoolMatch = rawBody.match(/\((Đúng|Sai|Đ|S|True|False)\)\s*$/i);
           if (tailBoolMatch) {
             const token = tailBoolMatch[1].toUpperCase();
             inlineBool = token === 'ĐÚNG' || token === 'Đ' || token === 'TRUE';
-            text = text.slice(0, tailBoolMatch.index).trim();
+            rawBody = rawBody.slice(0, tailBoolMatch.index).trim();
           }
-          tfSubItems.push({
+          const cleaned = cleanOptionAndDetectCorrect(rawBody);
+          lowerItems.push({
             label,
-            text,
+            text: cleaned.text,
             isTrue: inlineBool ?? true,
+            hasInlineBool: inlineBool !== undefined,
+            markedCorrect: hasLeadingCorrect || cleaned.markedCorrect,
+            isCircled: isCircledSub,
+            sep,
           });
           continue;
         }
       }
 
-      if (mcqOptions.length === 0 && tfSubItems.length === 0) {
+      if (mcqOptions.length === 0 && lowerItems.length === 0) {
         promptLinesMcq.push(line);
-        promptLinesTf.push(line);
       } else if (mcqOptions.length > 0) {
-        // Continuation of last MCQ option
-        mcqOptions[mcqOptions.length - 1].text += ' ' + line;
-      } else if (tfSubItems.length > 0) {
-        tfSubItems[tfSubItems.length - 1].text += ' ' + line;
+        // Continuation of last MCQ option (also check if continuation carries trailing ✅ / *)
+        const cleanedCont = cleanOptionAndDetectCorrect(line);
+        if (cleanedCont.markedCorrect) {
+          starredOption = mcqOptions[mcqOptions.length - 1].label;
+        }
+        if (cleanedCont.text) {
+          mcqOptions[mcqOptions.length - 1].text += ' ' + cleanedCont.text;
+        }
+      } else if (lowerItems.length > 0) {
+        const cleanedCont = cleanOptionAndDetectCorrect(line);
+        const lastLower = lowerItems[lowerItems.length - 1];
+        if (cleanedCont.markedCorrect) {
+          lastLower.markedCorrect = true;
+        }
+        if (cleanedCont.text) {
+          lastLower.text += ' ' + cleanedCont.text;
+        }
       }
     }
 
-    const promptText = promptLinesMcq.join(' ').trim();
+    let promptText = promptLinesMcq.join(' ').trim();
+    if (!starredOption) {
+      if (circledMcqLabels.length === 1) {
+        starredOption = circledMcqLabels[0];
+      } else if (mcqOptions.length >= 2 && parenMcqLabels.length === 1) {
+        starredOption = parenMcqLabels[0];
+      }
+    }
+    // Guard against a prompt line falsely matched as solitary option "A:" without B/C/D
+    if (!promptText && mcqOptions.length === 1 && lowerItems.length === 0) {
+      promptText = `${mcqOptions[0].label}. ${mcqOptions[0].text}`.trim();
+      mcqOptions.length = 0;
+    }
     if (!promptText) continue;
+
+    // Disambiguate lowercase a/b/c/d: MCQ (e.g. "a. ... *b. ... ✅ c. ... d. ...") vs THPT 2025 True/False ("a) ... b) ... Đ-S-Đ-S")
+    const hasInlineTfAnswer = Boolean(
+      (inlineAnswerRaw && parseTrueFalseSequence(inlineAnswerRaw)) ||
+        keyFromBottom?.tf ||
+        lowerItems.some((item) => item.hasInlineBool)
+    );
+    const hasSingleMcqLetterAnswer = Boolean(
+      (inlineAnswerRaw && /^[ABCD](?:\b|$)/i.test(inlineAnswerRaw.trim())) ||
+        keyFromBottom?.mcq
+    );
+    const lowerMarkedItems = lowerItems.filter((item) => item.markedCorrect);
+    const lowerCircledItems = lowerItems.filter((item) => item.isCircled);
+    const effectiveLowerMarked =
+      lowerMarkedItems.length > 0
+        ? lowerMarkedItems
+        : lowerCircledItems.length === 1
+          ? lowerCircledItems
+          : [];
+    const usesDotSep =
+      lowerItems.length >= 2 && lowerItems.every((item) => item.sep === '.');
+    const hasClassicMcqPhrase = lowerItems.some((item) =>
+      CLASSIC_MCQ_PHRASE_RE.test(item.text)
+    );
+    const promptExplicitlyTf = /đúng\s*(?:hay|\/|-)\s*sai/i.test(promptText);
+
+    const promoteLowerToMcq =
+      mcqOptions.length === 0 &&
+      lowerItems.length >= 2 &&
+      !hasInlineTfAnswer &&
+      !promptExplicitlyTf &&
+      (effectiveLowerMarked.length > 0 ||
+        hasSingleMcqLetterAnswer ||
+        usesDotSep ||
+        hasClassicMcqPhrase);
+
+    const finalMcqOptions: McqOption[] = promoteLowerToMcq
+      ? lowerItems.map((item) => ({
+          label: item.label.toUpperCase() as OptionLabel,
+          text: item.text,
+        }))
+      : mcqOptions;
+
+    if (promoteLowerToMcq && !starredOption && effectiveLowerMarked.length > 0) {
+      starredOption = effectiveLowerMarked[0].label.toUpperCase() as OptionLabel;
+    }
+
+    const tfSubItems: TrueFalseSubItem[] = promoteLowerToMcq
+      ? []
+      : lowerItems.map(({ label, text, isTrue }) => ({ label, text, isTrue }));
 
     let qType: QuestionType = 'mcq';
     if (tfSubItems.length >= 2) {
       qType = 'true_false';
-    } else if (mcqOptions.length < 2) {
+    } else if (finalMcqOptions.length < 2) {
       qType = 'short_answer';
     }
 
@@ -662,23 +963,24 @@ export function parseQuizText(rawText: string, defaultTitle = 'Bài kiểm tra m
     if (qType === 'mcq') {
       let correctOption: OptionLabel | undefined = starredOption;
       if (!correctOption && inlineAnswerRaw) {
-        const mAns = inlineAnswerRaw.match(/^([ABCD])\b/i);
+        const mAns = normalizeCircledChars(inlineAnswerRaw).match(/^\(?([ABCD])\)?\b/i);
         if (mAns) correctOption = mAns[1].toUpperCase() as OptionLabel;
       }
       if (!correctOption && keyFromBottom?.mcq) {
         correctOption = keyFromBottom.mcq;
       }
-      if (!correctOption) {
-        correctOption = 'A';
-        warnings.push(`Câu ${current.num}: chưa thấy đáp án đúng, tạm đặt là A (bạn có thể chỉnh lại trước khi thi).`);
+      const missingMcq = !correctOption;
+      if (missingMcq) {
+        warnings.push(`Câu ${current.num}: chưa thấy đáp án đúng — hãy chọn đáp án hoặc thả tệp đáp án riêng.`);
       }
 
       questions.push({
         id: makeId(i),
         type: 'mcq',
         prompt: promptText,
-        options: mcqOptions,
+        options: finalMcqOptions,
         correctOption,
+        answerMissing: missingMcq || undefined,
         explanation,
         subject,
       });
@@ -693,8 +995,12 @@ export function parseQuizText(rawText: string, defaultTitle = 'Bài kiểm tra m
         isTrue: tfSeq && tfSeq[sIdx] !== undefined ? tfSeq[sIdx] : sub.isTrue,
       }));
 
-      if (!tfSeq && !blockRaw.match(/\((Đúng|Sai|Đ|S)\)/i)) {
-        warnings.push(`Câu ${current.num} (Đúng/Sai): chưa thấy bảng Đ/S rõ ràng, hãy kiểm tra lại 4 ý.`);
+      const missingTf =
+        !tfSeq &&
+        !lowerItems.some((item) => item.hasInlineBool) &&
+        !blockRaw.match(/\((Đúng|Sai|Đ|S|True|False)\)/i);
+      if (missingTf) {
+        warnings.push(`Câu ${current.num} (Đúng/Sai): chưa thấy bảng Đ/S rõ ràng, hãy kiểm tra hoặc thả tệp đáp án riêng.`);
       }
 
       questions.push({
@@ -702,19 +1008,22 @@ export function parseQuizText(rawText: string, defaultTitle = 'Bài kiểm tra m
         type: 'true_false',
         prompt: promptText,
         subItems: resolvedSubs,
+        answerMissing: missingTf || undefined,
         explanation,
         subject,
       });
     } else {
-      const shortAns = inlineAnswerRaw ?? keyFromBottom?.short ?? '';
-      if (!shortAns) {
+      const shortAns = (inlineAnswerRaw ?? keyFromBottom?.short ?? '').trim();
+      const missingShort = !shortAns || shortAns.toLowerCase() === 'chưa cập nhật';
+      if (missingShort) {
         warnings.push(`Câu ${current.num} (Trả lời ngắn): chưa có đáp số.`);
       }
       questions.push({
         id: makeId(i),
         type: 'short_answer',
         prompt: promptText,
-        correctAnswerText: shortAns || 'Chưa cập nhật',
+        correctAnswerText: missingShort ? '' : shortAns,
+        answerMissing: missingShort || undefined,
         explanation,
         subject,
       });
@@ -726,7 +1035,7 @@ export function parseQuizText(rawText: string, defaultTitle = 'Bài kiểm tra m
   }
 
   return {
-    title: defaultTitle,
+    title: resolvedTitle,
     subject: detectSubjectFromText(questions.map((q) => q.prompt).join(' ')),
     questions,
     warnings,

@@ -24,7 +24,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-4 z-40 flex items-center gap-2 rounded-lg border border-[var(--color-amber-med)]/30 bg-[var(--color-amber-tint)] px-3 py-1.5 text-xs font-medium text-[var(--color-amber-med)] shadow-sm md:bottom-4"
+      className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-4 z-40 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border border-[var(--color-amber-med)]/30 bg-[var(--color-amber-tint)] px-3 py-1.5 text-xs font-medium text-[var(--color-amber-med)] shadow-sm md:bottom-4"
     >
       <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
       <span>Đang ngoại tuyến — Vẫn làm đề, ôn thẻ và dùng Bệnh án bình thường</span>

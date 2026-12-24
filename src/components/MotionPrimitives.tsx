@@ -47,8 +47,11 @@ export const CountUpNumber: React.FC<CountUpNumberProps> = ({
 }) => {
   const ref = useRef<HTMLSpanElement | null>(null);
   const inView = useInView(ref, { once: true, amount: 0.2 });
-  const [display, setDisplay] = useState(value);
-  const prevValueRef = useRef(0);
+  const prefersReduced =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const [display, setDisplay] = useState(prefersReduced ? value : 0);
+  const prevValueRef = useRef(prefersReduced ? value : 0);
 
   useEffect(() => {
     if (!inView) return;
@@ -131,7 +134,7 @@ export const WarmAuroraBackdrop: React.FC = () => {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute -inset-x-6 -top-8 -z-10 h-[340px] overflow-hidden rounded-3xl"
+      className="pointer-events-none absolute inset-x-0 -top-8 -z-10 h-[340px] overflow-hidden rounded-3xl"
     >
       <div className="aurora-blob aurora-blob-1" />
       <div className="aurora-blob aurora-blob-2" />
@@ -260,7 +263,7 @@ export const ScrollProgressBar: React.FC = () => {
     <motion.div
       aria-hidden="true"
       style={{ scaleX }}
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] origin-left bg-gradient-to-r from-[var(--color-rose-med)] via-[var(--color-amber-med)] to-[var(--color-sage-med)] opacity-85"
+      className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[2px] origin-left bg-gradient-to-r from-[var(--color-rose-med)] via-[var(--color-amber-med)] to-[var(--color-sage-med)] opacity-85"
     />
   );
 };

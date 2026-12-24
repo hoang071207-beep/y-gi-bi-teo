@@ -17,7 +17,11 @@ export function buildOptionsContext(question: QuizQuestion): string {
 }
 
 export function sanitizeAiExplanation(raw: string): string {
-  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const withoutThink = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^[\s\S]*?<\/think>/i, '')
+    .replace(/<think>[\s\S]*$/i, '')
+    .trim();
   const lines = withoutThink
     .split(/\r?\n/)
     .map((l) => l.trim())

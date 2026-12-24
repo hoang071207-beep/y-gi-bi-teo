@@ -85,7 +85,13 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
 
   useEffect(() => {
     setIsFlipped(false);
-  }, [safeIndex, subjectFilter, statusFilter]);
+  }, [currentCard?.id, subjectFilter, statusFilter]);
+
+  useEffect(() => {
+    if (!quizzes.some((q) => q.id === selectedQuizId)) {
+      setSelectedQuizId(quizzes[0]?.id ?? '');
+    }
+  }, [quizzes, selectedQuizId]);
 
   const masteredCount = flashcards.filter((c) => c.mastered).length;
   const scopedMasteredCount = subjectScopedCards.filter((c) => c.mastered).length;
@@ -384,9 +390,9 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
       {!currentCard ? (
         <div className="rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-10 text-center">
           <h2 className="font-display text-xl font-semibold text-[var(--color-ink)]">
-            {statusFilter === 'pending' && flashcards.length > 0
+            {statusFilter === 'pending' && subjectScopedCards.length > 0
               ? 'Bạn đã thuộc hết các thẻ trong mục này rồi!'
-              : statusFilter === 'mastered' && flashcards.length > 0
+              : statusFilter === 'mastered' && subjectScopedCards.length > 0
                 ? 'Chưa có thẻ nào được đánh dấu đã thuộc trong mục này'
                 : 'Chưa có thẻ ghi nhớ nào'}
           </h2>
@@ -450,7 +456,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                         <p className="text-xs font-semibold text-[var(--color-sage-med)]">
                           Đáp án &amp; Mẹo ghi nhớ
                         </p>
-                        <p className="mt-3 max-w-xl w-full break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
+                        <p className="mt-3 max-w-xl w-full whitespace-pre-line break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
                           <MathText text={currentCard.back} />
                         </p>
                       </div>
