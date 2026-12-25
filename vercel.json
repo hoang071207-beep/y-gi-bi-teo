@@ -7,14 +7,25 @@
   },
   "redirects": [
     {
-      "source": "/:path*",
+      "source": "/",
       "has": [
         {
           "type": "host",
-          "value": "tram-on-y.vercel.app"
+          "value": "tram-on-y\\.vercel\\.app"
         }
       ],
-      "destination": "https://tram-on-y.id.vn/:path*",
+      "destination": "https://tram-on-y.id.vn/",
+      "permanent": true
+    },
+    {
+      "source": "/:path+",
+      "has": [
+        {
+          "type": "host",
+          "value": "tram-on-y\\.vercel\\.app"
+        }
+      ],
+      "destination": "https://tram-on-y.id.vn/:path+",
       "permanent": true
     }
   ],
