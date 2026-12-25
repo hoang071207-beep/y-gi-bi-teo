@@ -120,8 +120,10 @@ export function clearQuizDraft(quizId?: string, storage?: StorageLike): void {
   if (!store) return;
   try {
     if (quizId) {
-      const existing = loadAnyQuizDraft(store);
-      if (existing && existing.quizId !== quizId) return;
+      const raw = store.getItem(QUIZ_DRAFT_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<QuizDraftState>;
+      if (typeof parsed?.quizId === 'string' && parsed.quizId !== quizId) return;
     }
     store.removeItem(QUIZ_DRAFT_STORAGE_KEY);
   } catch {

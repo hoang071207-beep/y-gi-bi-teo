@@ -543,7 +543,7 @@ Quy tắc bắt buộc:
               userPrompt: jsonSchemaHint,
               timeoutMs: Math.max(4000, Math.min(25000, deadline - Date.now())),
               extraHeaders: {
-                'HTTP-Referer': 'https://tram-on-y.vercel.app',
+                'HTTP-Referer': 'https://tram-on-y.id.vn',
                 'X-Title': 'Tram On Y',
               },
             });

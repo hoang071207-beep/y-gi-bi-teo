@@ -388,7 +388,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
             userPrompt,
             timeoutMs: timeCap(12000),
             extraHeaders: {
-              'HTTP-Referer': 'https://tram-on-y.vercel.app',
+              'HTTP-Referer': 'https://tram-on-y.id.vn',
               'X-Title': 'Tram On Y',
             },
           });

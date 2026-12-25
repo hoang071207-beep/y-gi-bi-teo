@@ -5,6 +5,19 @@
       "maxDuration": 60
     }
   },
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "tram-on-y.vercel.app"
+        }
+      ],
+      "destination": "https://tram-on-y.id.vn/:path*",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/((?!api/|assets/|audio/|registerSW\\.js|sw\\.js|workbox-.*|manifest\\.json|version\\.json|icon\\.svg|apple-touch-icon\\.png|pwa-.*).*)",
