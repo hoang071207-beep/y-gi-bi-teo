@@ -235,18 +235,27 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         >
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <p className="text-sm font-medium text-[var(--color-rose-med)]">
                   Khối B · Toán – Hóa – Sinh · {profile.targetSchool}
                 </p>
                 <svg
                   viewBox="0 0 84 22"
-                  className="hidden h-5 w-16 text-[var(--color-rose-med)] sm:block"
+                  className="block h-5 w-16 shrink-0 text-[var(--color-rose-med)]"
                   fill="none"
                   aria-hidden="true"
                 >
                   <path
                     d="M2 12 H18 L24 12 L29 4 L35 19 L41 8 L46 12 H82"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity="0.2"
+                  />
+                  <path
+                    d="M2 12 H18 L24 12 L29 4 L35 19 L41 8 L46 12 H82"
+                    pathLength={160}
                     stroke="currentColor"
                     strokeWidth="2"
                     strokeLinecap="round"

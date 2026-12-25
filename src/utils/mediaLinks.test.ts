@@ -24,6 +24,25 @@ test('parses valid YouTube video, short, and playlist URLs', () => {
     assert.equal(playlist.id, 'PL1234567890abcdef');
   }
 
+  const watchInPlaylist = parseYouTubeUrl(
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1234567890abcdef&index=2'
+  );
+  assert.equal(watchInPlaylist.ok, true);
+  if (watchInPlaylist.ok) {
+    assert.equal(watchInPlaylist.type, 'playlist');
+    assert.equal(watchInPlaylist.id, 'PL1234567890abcdef');
+    assert.equal(watchInPlaylist.startVideoId, 'dQw4w9WgXcQ');
+  }
+
+  const watchLaterVideo = parseYouTubeUrl(
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=WL'
+  );
+  assert.equal(watchLaterVideo.ok, true);
+  if (watchLaterVideo.ok) {
+    assert.equal(watchLaterVideo.type, 'video');
+    assert.equal(watchLaterVideo.id, 'dQw4w9WgXcQ');
+  }
+
   const invalid = parseYouTubeUrl('https://example.com/video');
   assert.equal(invalid.ok, false);
 });

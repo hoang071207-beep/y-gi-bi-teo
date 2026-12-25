@@ -21,7 +21,7 @@ export default class ErrorBoundary extends Component<Props, State> {
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-[var(--color-canvas)] text-[var(--color-ink)]">
+      <div className="min-h-dvh flex items-center justify-center p-6 bg-[var(--color-canvas)] text-[var(--color-ink)]">
         <div className="max-w-md text-center space-y-4">
           <h1 className="text-xl font-bold">Trạm Ôn Y gặp sự cố hiển thị</h1>
           <p className="text-sm opacity-80">

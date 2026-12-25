@@ -16,6 +16,7 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
+          lang: 'vi',
           name: 'Trạm Ôn Y — Ôn Thi Khối B & Tạo Đề Tự Động',
           short_name: 'Trạm Ôn Y',
           description:

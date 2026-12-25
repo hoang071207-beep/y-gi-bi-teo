@@ -1,5 +1,12 @@
 export type ParsedYouTubeMedia =
-  | { ok: true; type: 'video' | 'playlist'; id: string; normalizedUrl: string }
+  | {
+      ok: true;
+      type: 'video' | 'playlist';
+      id: string;
+      normalizedUrl: string;
+      /** Video khởi đầu khi link là dạng watch?v=...&list=... */
+      startVideoId?: string;
+    }
   | { ok: false; error: string };
 
 export type ParsedSpotifyMedia =
@@ -56,7 +63,8 @@ export function parseYouTubeUrl(rawInput: string): ParsedYouTubeMedia {
   }
 
   const listId = url.searchParams.get('list')?.trim();
-  if (url.pathname.startsWith('/playlist') && listId && YT_ID_REGEX.test(listId)) {
+  const hasPlayableList = Boolean(listId && YT_ID_REGEX.test(listId) && listId.toUpperCase() !== 'WL');
+  if (url.pathname.startsWith('/playlist') && hasPlayableList && listId) {
     return {
       ok: true,
       type: 'playlist',
@@ -74,21 +82,26 @@ export function parseYouTubeUrl(rawInput: string): ParsedYouTubeMedia {
     videoId = url.pathname.split('/').filter(Boolean)[1] ?? null;
   }
 
+  // Keep playlist context when user pastes a watch?v=...&list=... or youtu.be/...?list=... URL
+  if (hasPlayableList && listId) {
+    const validStartVideo = videoId && YT_ID_REGEX.test(videoId) ? videoId : undefined;
+    return {
+      ok: true,
+      type: 'playlist',
+      id: listId,
+      startVideoId: validStartVideo,
+      normalizedUrl: validStartVideo
+        ? `https://www.youtube.com/watch?v=${validStartVideo}&list=${listId}`
+        : `https://www.youtube.com/playlist?list=${listId}`,
+    };
+  }
+
   if (videoId && YT_ID_REGEX.test(videoId)) {
     return {
       ok: true,
       type: 'video',
       id: videoId,
       normalizedUrl: `https://www.youtube.com/watch?v=${videoId}`,
-    };
-  }
-
-  if (listId && YT_ID_REGEX.test(listId)) {
-    return {
-      ok: true,
-      type: 'playlist',
-      id: listId,
-      normalizedUrl: `https://www.youtube.com/playlist?list=${listId}`,
     };
   }
 

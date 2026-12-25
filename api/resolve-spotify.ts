@@ -320,15 +320,20 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       type?: string;
       trackQuery?: string;
       youtubeSearchQuery?: string;
+      limit?: number;
     };
 
-    // Direct YouTube song search (for YouTube tab search bar)
+    // Direct YouTube song search (for YouTube tab search bar & chill channels)
     const youtubeSearchQuery =
       typeof body.youtubeSearchQuery === 'string'
         ? body.youtubeSearchQuery.trim().slice(0, 120)
         : '';
     if (youtubeSearchQuery) {
-      const results = await searchYouTubeResults(youtubeSearchQuery, 6);
+      const requestedLimit =
+        typeof body.limit === 'number' && Number.isFinite(body.limit)
+          ? Math.max(1, Math.min(12, Math.floor(body.limit)))
+          : 8;
+      const results = await searchYouTubeResults(youtubeSearchQuery, requestedLimit);
       return res.status(200).json({ results });
     }
 

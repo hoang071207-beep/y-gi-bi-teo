@@ -7,9 +7,11 @@ export interface ChillChannelConfig {
   kind: ChillChannelKind;
   /** Đường dẫn file nhạc MP3 nội bộ (trong public/audio/). */
   audioUrl?: string;
-  /** Điền ID video hoặc playlist YouTube vào đây (để trống nếu dùng link tự dán). */
+  /** Điền ID video hoặc playlist YouTube vào đây (để trống nếu dùng danh sách tự tải hoặc link tự dán). */
   youtubeId?: string;
   youtubeType?: 'video' | 'playlist';
+  /** Từ khóa tự động tải danh sách nhạc YouTube khi youtubeId để trống. */
+  defaultSearchQuery?: string;
   /** Điền link Spotify playlist/track mặc định nếu muốn (tùy chọn). */
   spotifyUrl?: string;
 }
@@ -33,6 +35,7 @@ export const CHILL_CHANNELS: ChillChannelConfig[] = [
     kind: 'youtube',
     youtubeId: '',
     youtubeType: 'video',
+    defaultSearchQuery: 'lofi hip hop study beats no lyrics chill',
   },
   {
     id: 'hoc-sang',
@@ -41,6 +44,7 @@ export const CHILL_CHANNELS: ChillChannelConfig[] = [
     kind: 'youtube',
     youtubeId: '',
     youtubeType: 'video',
+    defaultSearchQuery: 'chillhop morning study music relaxing beats',
   },
   {
     id: 'viet-indie',
@@ -49,6 +53,7 @@ export const CHILL_CHANNELS: ChillChannelConfig[] = [
     kind: 'youtube',
     youtubeId: '',
     youtubeType: 'playlist',
+    defaultSearchQuery: 'nhạc việt indie chill nhẹ nhàng học bài',
   },
   {
     id: 'mua',

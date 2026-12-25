@@ -1074,7 +1074,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]">
+    <div className="min-h-dvh bg-[var(--color-canvas)] text-[var(--color-ink)]">
       <TopNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}

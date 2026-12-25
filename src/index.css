@@ -194,11 +194,14 @@ html.dark {
   stroke-dasharray: 160;
   stroke-dashoffset: 160;
   animation: ecgDraw 2.8s ease-in-out infinite;
+  will-change: stroke-dashoffset, opacity;
 }
 
 .animate-heartbeat {
   animation: heartbeatLubDub 2.2s ease-in-out infinite;
+  transform-box: fill-box;
   transform-origin: center;
+  will-change: transform;
 }
 
 .animate-float-gentle {
@@ -432,5 +435,9 @@ html.dark .aurora-blob {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  .animate-ecg-path {
+    stroke-dashoffset: 0 !important;
+    opacity: 1 !important;
   }
 }

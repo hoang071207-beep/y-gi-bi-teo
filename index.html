@@ -15,13 +15,18 @@
     <meta name="apple-mobile-web-app-title" content="Trạm Ôn Y" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="canonical" href="https://tram-on-y.id.vn/" />
+    <meta property="og:site_name" content="Trạm Ôn Y" />
+    <meta property="og:url" content="https://tram-on-y.id.vn/" />
     <meta property="og:title" content="Trạm Ôn Y — Ôn Thi Khối B &amp; Tạo Đề Tự Động" />
     <meta
       property="og:description"
       content="Không gian ôn thi đại học khối B ấm áp dành cho sĩ tử ngành Y: thả file câu hỏi và đáp án để tạo bài test tự động, bệnh án lỗi sai và đồng hồ ca trực."
     />
+    <meta property="og:image" content="https://tram-on-y.id.vn/pwa-512x512.png" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://tram-on-y.id.vn/pwa-512x512.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -32,6 +37,8 @@
       try {
         if (JSON.parse(localStorage.getItem('tramony_theme_v1') || '"light"') === 'dark') {
           document.documentElement.classList.add('dark');
+          var metaTheme = document.querySelector('meta[name="theme-color"]');
+          if (metaTheme) metaTheme.setAttribute('content', '#1a1412');
         }
       } catch {}
     </script>
