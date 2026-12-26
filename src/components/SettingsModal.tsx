@@ -112,6 +112,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setKeysSavedFlash(false);
       setProfileError(null);
       setCacheClearedFlash(false);
+      setEditingNoteId(null);
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, profile]);
@@ -205,9 +206,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const daysSinceBackup = getDaysSince(backupMeta.lastBackupAt);
-  const lastBackupLabel = backupMeta.lastBackupAt
-    ? `${new Date(backupMeta.lastBackupAt).toLocaleDateString('vi-VN')} (${
-        daysSinceBackup === 0 ? 'hôm nay' : `${daysSinceBackup} ngày trước`
+  const parsedLastBackup = backupMeta.lastBackupAt ? new Date(backupMeta.lastBackupAt) : null;
+  const hasValidLastBackup = Boolean(
+    parsedLastBackup && !Number.isNaN(parsedLastBackup.getTime())
+  );
+  const lastBackupLabel = hasValidLastBackup
+    ? `${parsedLastBackup!.toLocaleDateString('vi-VN')} (${
+        daysSinceBackup === 0 ? 'hôm nay' : `${daysSinceBackup ?? 0} ngày trước`
       })`
     : 'Chưa từng xuất file sao lưu';
 
@@ -591,8 +596,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </select>
                           <button
                             type="button"
+                            disabled={!editNoteText.trim()}
                             onClick={() => saveEditingNote(note.id)}
-                            className="rounded-lg bg-[var(--color-sage-med)] px-3 py-1 text-xs font-semibold text-white"
+                            className="rounded-lg bg-[var(--color-sage-med)] px-3 py-1 text-xs font-semibold text-white disabled:opacity-45"
                           >
                             Lưu
                           </button>
@@ -665,9 +671,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     // Ignore
                   }
                 }}
+                title="Chỉ xóa bộ nhớ đệm lời giải AI trên trình duyệt (không ảnh hưởng lời giải sẵn trong bộ đề)"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3 py-2 text-xs font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] whitespace-nowrap"
               >
-                <span>{cacheClearedFlash ? 'Đã dọn bộ nhớ AI' : 'Xóa cache lời giải AI'}</span>
+                <span>
+                  {cacheClearedFlash ? 'Đã dọn cache AI trình duyệt' : 'Xóa cache AI trình duyệt'}
+                </span>
               </button>
               <button
                 type="button"

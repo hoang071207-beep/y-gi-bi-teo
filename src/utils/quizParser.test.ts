@@ -289,3 +289,191 @@ Câu 4: Tất cả đều trang trí vòng tròn (chưa có đáp án)?
   assert.equal(parsed.questions[3].correctOption, undefined);
   assert.equal(parsed.questions[3].answerMissing, true);
 });
+
+test('does not split document on inline per-question "Đáp án:\\nA" and keeps Questions 2..N', () => {
+  const parsed = parseQuizText(
+    `Câu 1: Đơn phân của protein là gì?
+A. Amino acid
+B. Glucose
+C. Nucleotide
+D. Acid béo
+Đáp án:
+A
+
+Câu 2: Kim loại nào dẫn điện tốt nhất?
+A. Cu
+B. Ag
+C. Au
+D. Al
+Đáp án:
+B
+
+Câu 3: Tính 2 + 3?
+Đáp án:
+5`,
+    'Đề đáp án xuống dòng'
+  );
+  assert.equal(parsed.questions.length, 3);
+  assert.equal(parsed.questions[0].correctOption, 'A');
+  assert.equal(parsed.questions[1].correctOption, 'B');
+  assert.equal(parsed.questions[2].correctAnswerText, '5');
+});
+
+test('extracts Đáp án even when Lời giải precedes it, handles CSV missing answer, JSON "false", and vertical "1 B" bottom keys', () => {
+  const withExplFirst = parseQuizText(
+    `Câu 1: Số liên kết pi trong phân tử ethylene là?
+A. 0
+B. 1
+C. 2
+D. 3
+Lời giải: Ethylene có 1 liên kết đôi C=C nên có 1 liên kết pi.
+Đáp án: B`,
+    'Lời giải trước đáp án'
+  );
+  assert.equal(withExplFirst.questions.length, 1);
+  assert.equal(withExplFirst.questions[0].correctOption, 'B');
+  assert.ok(withExplFirst.questions[0].explanation?.includes('Ethylene'));
+
+  // CSV with omitted answer column must mark answerMissing: true (not default to A)
+  const csvMissing = parseQuizText(
+    `prompt,A,B,C,D,answer\nCâu hỏi 1?,Một,Hai,Ba,Bốn,`,
+    'CSV thiếu đáp án'
+  );
+  assert.equal(csvMissing.questions.length, 1);
+  assert.equal(csvMissing.questions[0].correctOption, undefined);
+  assert.equal(csvMissing.questions[0].answerMissing, true);
+
+  // JSON with string "false" for isTrue must parse as boolean false
+  const jsonTf = parseQuizText(
+    JSON.stringify({
+      title: 'JSON TF',
+      questions: [
+        {
+          prompt: 'Đúng hay sai?',
+          subItems: [
+            { text: 'Ý a', isTrue: 'true' },
+            { text: 'Ý b', isTrue: 'false' },
+            { text: 'Ý c', isTrue: 'sai' },
+            { text: 'Ý d', isTrue: '0' },
+          ],
+        },
+      ],
+    }),
+    'JSON'
+  );
+  assert.equal(jsonTf.questions[0].subItems?.[0].isTrue, true);
+  assert.equal(jsonTf.questions[0].subItems?.[1].isTrue, false);
+  assert.equal(jsonTf.questions[0].subItems?.[2].isTrue, false);
+  assert.equal(jsonTf.questions[0].subItems?.[3].isTrue, false);
+
+  // Vertical "1 B" bottom key & multi-short-answer line
+  const bottomVertical = parseQuizText(
+    `Câu 1: Chọn B?
+A. 1
+B. 2
+C. 3
+D. 4
+
+Câu 2: Tính x?
+
+Câu 3: Tính y?
+
+BẢNG ĐÁP ÁN
+1 B
+2. 12,5  3. -0,25`,
+    'Đề bảng dọc'
+  );
+  assert.equal(bottomVertical.questions.length, 3);
+  assert.equal(bottomVertical.questions[0].correctOption, 'B');
+  assert.equal(bottomVertical.questions[1].correctAnswerText, '12,5');
+  assert.equal(bottomVertical.questions[2].correctAnswerText, '-0,25');
+});
+
+test('parses THPT English exam with a-e arrangements, shared passages, blank-prompt cloze, underlines, page footers, and ĐÁP ÁN CHÍNH THỨC', () => {
+  const englishExam = `BỘ GIÁO DỤC VÀ ĐÀO TẠO
+KỲ THI TỐT NGHIỆP TRUNG HỌC PHỔ THÔNG NĂM 2026
+Môn thi: TIẾNG ANH
+Mã đề: 1116
+
+Mark the letter A, B, C or D on your answer sheet to indicate the best arrangement of utterances or sentences to make a coherent exchange or text in each of the following questions from 1 to 2.
+Question 1. a. Inhabitants of coastal regions have reported noise issues.
+b. Nevertheless, the argument is not convincing.
+c. Wind mills have lower operating costs.
+d. Wind power is a clean substitute for fossil fuels.
+e. Progress requires balancing targets against local burdens.
+A. e – b – a – c – d   B. c – e – d – b – a   C. d – c – b – a – e   D. a – d – c – e – b
+Question 2. Dear Ms Hoang,
+a. A payment of $5,000 will be released initially.
+b. Failure to respond will cancel the offer.
+c. We are delighted to inform you of your grant.
+d. Please sign the attached form by 31 August.
+e. The funding is intended for fieldwork only.
+Yours sincerely,
+A. c – a – b – e – d   B. c – e – a – d – b   C. c – b – e – d – a   D. c – a – b – d – e
+
+Read the following passage and mark the letter A, B, C or D on your answer sheet to indicate the option that
+best fits each of the numbered blanks from 3 to 4.
+Money has many ironies: on spotting a Ferrari driving around, (3)______.
+TAILIEUDIEUKY © 2026
+Trang 1/4 - Mã đề thi 1116
+We tend to judge wealth by what we see (4)______.
+Question 3. A. you might assume that the owner of the car must be rich
+B. you might be assumed to be the rich owner of the car
+C. people might assume you must be the rich owner of the car
+D. the car might be assumed to be owned by a rich person
+Question 4. A. What you know is about them all   B. You know what they are all about
+C. All that you know is about them   D. That is all you know about them
+
+Read the passage and mark the letter A, B, C or D on your answer sheet to indicate the best answer to
+each of the following questions from 5 to 6.
+Environmental services are by no means cost-free. The opportunity cost amounts to the net gain <u>relinquished</u>.
+[I] Numerous decisions appear cost-free. [II] Clearing a forest is not without cost.
+Question 5. The word <u>relinquished</u> in paragraph 1 is closest in meaning to ______.
+A. made up   B. given up   C. filled up   D. ended up
+Question 6. Where in paragraph 2 does the following sentence best fit?
+Such hidden costs only come to light when one stops to think.
+TAILIEUDIEUKY © 2026    Trang 2/4 - Mã đề thi 1116
+A. [IV]   B. [III]   C. [II]   D. [I]
+-------------------- THE END --------------------
+- Thí sinh không được sử dụng tài liệu;
+- Giám thị không giải thích gì thêm.
+- Biên tập: Tài liệu diệu kỳ.
+
+ĐÁP ÁN CHÍNH THỨC
+Mã đề: 1116
+1. C | 2. B | 3. A | 4. D | 5. B | 6. A`;
+
+  const parsed = parseQuizText(englishExam, 'Đề ôn tập mới');
+  assert.equal(parsed.subject, 'Tiếng Anh');
+  assert.equal(parsed.questions.length, 6);
+
+  // Arrangement Q1 & Q2 stay MCQ with a..e preserved on separate lines inside prompt
+  assert.equal(parsed.questions[0].type, 'mcq');
+  assert.equal(parsed.questions[0].correctOption, 'C');
+  assert.ok(parsed.questions[0].prompt.includes('a. Inhabitants'));
+  assert.ok(parsed.questions[0].prompt.includes('\ne. Progress'));
+  assert.equal(parsed.questions[1].type, 'mcq');
+  assert.equal(parsed.questions[1].correctOption, 'B');
+  assert.ok(parsed.questions[1].prompt.includes('Dear Ms Hoang,'));
+  assert.ok(parsed.questions[1].prompt.includes('$5,000'));
+  assert.ok(!parsed.questions[1].options![3].text.includes('Read the following passage'));
+
+  // Cloze Q3 & Q4 get synthesized prompt + shared passage (stripped of page footers)
+  assert.equal(parsed.questions[2].type, 'mcq');
+  assert.equal(parsed.questions[2].correctOption, 'A');
+  assert.ok(parsed.questions[2].prompt.includes('(3)'));
+  assert.ok(parsed.questions[2].passage?.includes('Money has many ironies'));
+  assert.ok(!parsed.questions[2].passage?.includes('TAILIEUDIEUKY'));
+  assert.ok(!parsed.questions[2].passage?.includes('Trang 1/4'));
+  assert.equal(parsed.questions[3].correctOption, 'D');
+  assert.equal(parsed.questions[3].options?.length, 4);
+  assert.equal(parsed.questions[3].passage, parsed.questions[2].passage);
+
+  // Reading comprehension Q5 & Q6 carry passage with <u>relinquished</u> & survive page break
+  assert.equal(parsed.questions[4].correctOption, 'B');
+  assert.ok(parsed.questions[4].passage?.includes('<u>relinquished</u>'));
+  assert.equal(parsed.questions[5].correctOption, 'A');
+  assert.equal(parsed.questions[5].options?.length, 4);
+  assert.equal(parsed.questions[5].options?.[3].text, '[I]');
+  assert.ok(!parsed.questions[5].options?.[3].text.includes('THE END'));
+});

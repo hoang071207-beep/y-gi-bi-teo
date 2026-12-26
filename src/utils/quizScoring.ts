@@ -13,8 +13,12 @@ export type ScoringMode = 'thpt_2025' | 'uniform';
 
 const LABELS: OptionLabel[] = ['A', 'B', 'C', 'D'];
 
-const UNIT_SUFFIX_REGEX =
-  /(?:gam|mol\/l|mol|lít|lit|ml|nm|mm|cm|dm|km|kg|mg|kj|atm|hz|m\/s|°c|phút|giây|độ|g|l|m|s|h|%)$/i;
+const NUMERIC_UNIT_SUFFIX_REGEX =
+  /^(-?\d+(?:[.,]\d+)*)(?:gam|mol\/l|mol|lít|lit|ml|nm|mm|cm|dm|km|kg|mg|kj|atm|hz|m\/s|°c|phút|giây|độ|g|l|m|s|h|%)$/i;
+
+function stripNumericUnitSuffix(cleaned: string): string {
+  return cleaned.replace(NUMERIC_UNIT_SUFFIX_REGEX, '$1');
+}
 
 /**
  * Possible numeric readings of an already cleaned (lowercase, no spaces, units stripped) token.
@@ -28,6 +32,16 @@ function numericCandidates(cleaned: string): number[] {
     const n = Number(text);
     if (!Number.isNaN(n)) out.push(n);
   };
+  // Support fractions used in HSA/TSA/THPT short answers (e.g. "-3/4" -> -0.75, "1/2" -> 0.5)
+  const fracMatch = cleaned.match(/^(-?\d+(?:[.,]\d+)?)\/(-?\d+(?:[.,]\d+)?)$/);
+  if (fracMatch) {
+    const num = Number(fracMatch[1].replace(/,/g, '.'));
+    const den = Number(fracMatch[2].replace(/,/g, '.'));
+    if (Number.isFinite(num) && Number.isFinite(den) && den !== 0) {
+      out.push(num / den);
+    }
+    return out;
+  }
   if (/^-?\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
     const intPart = cleaned.replace(/^-/, '').split(/[.,]/)[0];
     const groups = cleaned.split(/[.,]/).length - 1;
@@ -50,8 +64,8 @@ export function normalizeShortAnswer(value: string): string {
     .replace(/[\u2212\u2013]/g, '-')
     .replace(/\s+/g, '');
 
-  // Strip common trailing units (e.g. "8,2 gam" -> "8,2", "30%" -> "30")
-  cleaned = cleaned.replace(UNIT_SUFFIX_REGEX, '');
+  // Strip common trailing units only when attached to a numeric value (e.g. "8,2 gam" -> "8,2", "30%" -> "30")
+  cleaned = stripNumericUnitSuffix(cleaned);
 
   // Thousand separators like "1.000", "1,000", "1.000.000" (but "0,125" stays decimal)
   if (/^-?\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
@@ -75,12 +89,13 @@ export function isShortAnswerMatch(userText: string, expectedText: string): bool
   if (normUser === normExpected) return true;
 
   const clean = (t: string) =>
-    t
-      .trim()
-      .toLowerCase()
-      .replace(/[\u2212\u2013]/g, '-')
-      .replace(/\s+/g, '')
-      .replace(UNIT_SUFFIX_REGEX, '');
+    stripNumericUnitSuffix(
+      t
+        .trim()
+        .toLowerCase()
+        .replace(/[\u2212\u2013]/g, '-')
+        .replace(/\s+/g, '')
+    );
   const usersN = numericCandidates(clean(userText));
   const expN = numericCandidates(clean(expectedText));
   return usersN.some((u) => expN.some((x) => Math.abs(u - x) <= 1e-4));
@@ -175,7 +190,7 @@ export function gradeQuestion(
   }
 
   const userText = answer?.type === 'short_answer' ? answer.text : '';
-  const expectedText = question.correctAnswerText ?? '';
+  const expectedText = (question.correctAnswerText ?? '').trim();
   const isCorrect = isShortAnswerMatch(userText, expectedText);
 
   return {
@@ -184,7 +199,7 @@ export function gradeQuestion(
     maxPoints,
     isFullyCorrect: isCorrect,
     userAnswerSummary: userText.trim() ? userText.trim() : 'Bỏ trống',
-    correctAnswerSummary: expectedText,
+    correctAnswerSummary: expectedText || 'Chưa cập nhật',
   };
 }
 
@@ -256,10 +271,10 @@ export function shuffleQuizQuestions(
   if (shuffleOptions) {
     for (const q of cloned) {
       if (q.type === 'mcq' && q.options && q.options.length > 1) {
-        const correctOrigLabel = q.correctOption ?? 'A';
+        const correctOrigLabel = q.correctOption;
         const tagged = q.options.map((o) => ({
           ...o,
-          isCorrect: o.label === correctOrigLabel,
+          isCorrect: correctOrigLabel !== undefined && o.label === correctOrigLabel,
         }));
         for (let i = tagged.length - 1; i > 0; i--) {
           const j = Math.floor(rng() * (i + 1));
@@ -270,9 +285,13 @@ export function shuffleQuizQuestions(
           text: opt.text,
         }));
         q.options = remapped;
-        const correctIdx = tagged.findIndex((o) => o.isCorrect);
-        if (correctIdx >= 0 && remapped[correctIdx]) {
-          q.correctOption = remapped[correctIdx].label;
+        if (correctOrigLabel !== undefined) {
+          const correctIdx = tagged.findIndex((o) => o.isCorrect);
+          if (correctIdx >= 0 && remapped[correctIdx]) {
+            q.correctOption = remapped[correctIdx].label;
+          }
+        } else {
+          q.correctOption = undefined;
         }
       }
     }

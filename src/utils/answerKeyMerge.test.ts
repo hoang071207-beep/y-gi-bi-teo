@@ -74,3 +74,39 @@ test('handles section numbering resets across Phần I and Phần II when mergin
   assert.deepEqual(byNum.get(3)?.trueFalseMap, { a: true, b: false, c: true, d: false });
   assert.equal(byNum.get(4)?.correctAnswerText, '24,5');
 });
+
+test('ignores header identifiers like Đề 1A / Mã đề 101A / Phòng 2B without shifting answer key', () => {
+  const raw = [
+    'Đáp án Đề 1A',
+    'Mã đề 101A - Phòng 2B - Lớp 12A',
+    '1. B  2. C  3. D',
+  ].join('\n');
+  const entries = parseAnswerKeyText(raw);
+  assert.equal(entries.length, 3);
+  assert.equal(entries[0].number, 1);
+  assert.equal(entries[0].correctOption, 'B');
+  assert.equal(entries[1].number, 2);
+  assert.equal(entries[1].correctOption, 'C');
+  assert.equal(entries[2].number, 3);
+  assert.equal(entries[2].correctOption, 'D');
+});
+
+test('parses full-word True/False lines, English T/F sequences, multi-short-answer lines, and vertical "1 B" keys', () => {
+  const raw = [
+    '1 B',
+    '2 D',
+    'Câu 3: Đúng - Sai - Đúng - Sai',
+    'Câu 4: T - F - T - F',
+    'Câu 5: a-T b-F c-T d-T',
+    '6. 12,5  7. -0,25',
+  ].join('\n');
+  const entries = parseAnswerKeyText(raw);
+  const byNum = new Map(entries.map((e) => [e.number, e]));
+  assert.equal(byNum.get(1)?.correctOption, 'B');
+  assert.equal(byNum.get(2)?.correctOption, 'D');
+  assert.deepEqual(byNum.get(3)?.trueFalseMap, { a: true, b: false, c: true, d: false });
+  assert.deepEqual(byNum.get(4)?.trueFalseMap, { a: true, b: false, c: true, d: false });
+  assert.deepEqual(byNum.get(5)?.trueFalseMap, { a: true, b: false, c: true, d: true });
+  assert.equal(byNum.get(6)?.correctAnswerText, '12,5');
+  assert.equal(byNum.get(7)?.correctAnswerText, '-0,25');
+});

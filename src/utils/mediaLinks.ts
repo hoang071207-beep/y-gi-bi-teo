@@ -22,6 +22,11 @@ export type ParsedSpotifyMedia =
 const YT_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/;
 const SPOTIFY_ID_REGEX = /^[a-zA-Z0-9]{10,40}$/;
 
+function isNonEmbeddableYouTubeList(listId: string): boolean {
+  const upper = listId.toUpperCase();
+  return upper === 'WL' || upper === 'LL' || upper === 'LM' || upper.startsWith('RD');
+}
+
 export function parseYouTubeUrl(rawInput: string): ParsedYouTubeMedia {
   const trimmed = rawInput.trim();
   if (!trimmed) {
@@ -63,7 +68,9 @@ export function parseYouTubeUrl(rawInput: string): ParsedYouTubeMedia {
   }
 
   const listId = url.searchParams.get('list')?.trim();
-  const hasPlayableList = Boolean(listId && YT_ID_REGEX.test(listId) && listId.toUpperCase() !== 'WL');
+  const hasPlayableList = Boolean(
+    listId && YT_ID_REGEX.test(listId) && !isNonEmbeddableYouTubeList(listId)
+  );
   if (url.pathname.startsWith('/playlist') && hasPlayableList && listId) {
     return {
       ok: true,
@@ -152,11 +159,18 @@ export function parseSpotifyUrl(rawInput: string): ParsedSpotifyMedia {
     };
   }
 
-  // Strip optional locale prefix like /intl-vi/playlist/...
-  const parts = url.pathname
+  // Strip optional locale prefix (/intl-vi/...), embed prefix (/embed/...), or /user/<name>/...
+  let parts = url.pathname
     .split('/')
     .filter(Boolean)
     .filter((seg) => !seg.startsWith('intl-'));
+
+  if (parts[0]?.toLowerCase() === 'embed') {
+    parts = parts.slice(1);
+  }
+  if (parts[0]?.toLowerCase() === 'user' && parts.length >= 4) {
+    parts = parts.slice(2);
+  }
 
   const type = parts[0]?.toLowerCase();
   const id = parts[1];

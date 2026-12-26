@@ -19,7 +19,9 @@ export default function handler(req: ApiRequest, res: ApiResponse) {
   );
   const hasFallbackProviders = Boolean(
     process.env.GROQ_API_KEY?.trim() ||
+      process.env.GROQ_API_KEYS?.trim() ||
       process.env.OPENROUTER_API_KEY?.trim() ||
+      process.env.OPENROUTER_API_KEYS?.trim() ||
       process.env.CEREBRAS_API_KEY?.trim() ||
       process.env.MISTRAL_API_KEY?.trim()
   );
@@ -28,6 +30,6 @@ export default function handler(req: ApiRequest, res: ApiResponse) {
     ok: true,
     hasGeminiKey,
     hasAnyAiKey: hasGeminiKey || hasFallbackProviders,
-    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    model: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
   });
 }

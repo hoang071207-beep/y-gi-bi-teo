@@ -56,18 +56,27 @@ export interface ResolvedSpotifyTrack {
   youtubeVideoId?: string | null;
 }
 
+function safeCodePoint(num: number, fallback: string): string {
+  return Number.isInteger(num) && num >= 0 && num <= 0x10ffff
+    ? String.fromCodePoint(num)
+    : fallback;
+}
+
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
     .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
+    .replace(/&gt;/g, '>')
+    .replace(/&#x([0-9a-f]+);/gi, (full, hex) => safeCodePoint(parseInt(hex, 16), full))
+    .replace(/&#(\d+);/g, (full, code) => safeCodePoint(Number(code), full));
 }
 
 function parseSpotifyTypeAndId(shareUrl: string): { type: string; id: string } | null {
   const match = shareUrl.match(
-    /open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|playlist|album)\/([a-zA-Z0-9]+)/i
+    /open\.spotify\.com\/(?:intl-[a-z-]+\/)?(?:embed\/)?(?:user\/[^/?#]+\/)?(track|playlist|album)\/([a-zA-Z0-9]+)/i
   );
   if (!match) return null;
   return { type: match[1].toLowerCase(), id: match[2] };

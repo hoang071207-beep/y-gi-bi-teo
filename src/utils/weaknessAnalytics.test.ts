@@ -122,3 +122,38 @@ test('computes B00 estimated total out of 30 and gap to target', () => {
   assert.equal(est.estimatedTotal, 27);
   assert.equal(est.gapToTarget, 1.5);
 });
+
+test('excludes clinic-retry-* alongside clinic-reexam-* from B00 estimates and weakestTopics', () => {
+  const history: ScoreHistoryEntry[] = [
+    {
+      id: 'h-real',
+      quizId: 'quiz-chem-1',
+      quizTitle: 'Đề Hóa chuẩn',
+      subject: 'Hóa học',
+      scoreOutOfTen: 8.5,
+      correctCount: 17,
+      totalCount: 20,
+      elapsedSeconds: 600,
+      submittedAt: '2026-12-20T10:00:00Z',
+    },
+    {
+      id: 'h-retry',
+      quizId: 'clinic-retry-12345',
+      quizTitle: 'Ôn câu sai: Đề Hóa chuẩn (3 câu)',
+      subject: 'Hóa học',
+      scoreOutOfTen: 3.33,
+      correctCount: 1,
+      totalCount: 3,
+      elapsedSeconds: 90,
+      submittedAt: '2026-12-21T10:00:00Z',
+    },
+  ];
+  const est = computeB00Estimate(history, 28);
+  const chem = est.subjects.find((s) => s.subject === 'Hóa học');
+  assert.equal(chem?.latestScore, 8.5);
+  assert.equal(chem?.bestScore, 8.5);
+
+  const report = computeWeaknessAnalytics(history, []);
+  assert.equal(report.weakestTopics.length, 1);
+  assert.equal(report.weakestTopics[0].topicTitle, 'Đề Hóa chuẩn');
+});

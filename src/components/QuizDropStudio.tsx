@@ -25,15 +25,18 @@ import type {
 } from '../types/study';
 import {
   countMissingAnswers,
+  isQuestionMissingAnswer,
   mergeAnswerKeyIntoQuestions,
   parseAnswerKeyText,
   type AnswerKeyEntry,
 } from '../utils/answerKeyMerge';
+import { extractColoredMcqAnswersFromDocx } from '../utils/docxColorHelper';
 import { preprocessDocxHtml } from '../utils/docxHelper';
 import { buildAiRequestHeaders } from '../utils/aiKeyStorage';
 import { parseQuizText } from '../utils/quizParser';
 import { shuffleQuizQuestions } from '../utils/quizScoring';
 import { MathText } from './MathText';
+import { PassageCard } from './PassageCard';
 
 const GENERIC_QUIZ_TITLE = 'Đề ôn tập mới';
 
@@ -133,10 +136,12 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
     fileBase64?: string;
     mimeType?: string;
     fileName?: string;
+    titleOverride?: string;
   }) => {
     setErrorMsg(null);
     setStatusMessage(null);
 
+    const effectiveTitle = params?.titleOverride ?? quizTitle;
     const textInput = (params?.textOverride ?? rawText).trim();
     const binaryInput = params?.fileBase64 ?? uploadedFileInfo?.base64;
 
@@ -144,7 +149,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
     // local deterministic parsing is 100% lossless and avoids LLM maxOutputTokens truncation!
     let preflightOffline: ReturnType<typeof parseQuizText> | null = null;
     if (textInput && !binaryInput) {
-      preflightOffline = parseQuizText(textInput, quizTitle);
+      preflightOffline = parseQuizText(textInput, effectiveTitle);
       const offlineCount = preflightOffline.questions.length;
       const offlineMissing = countMissingAnswers(preflightOffline.questions);
       const isCleanCompleteLongQuiz =
@@ -183,7 +188,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
           fileBase64: binaryInput,
           mimeType: params?.mimeType ?? uploadedFileInfo?.mimeType,
           fileName: params?.fileName ?? uploadedFileInfo?.name,
-          titleHint: quizTitle === GENERIC_QUIZ_TITLE ? '' : quizTitle,
+          titleHint: effectiveTitle === GENERIC_QUIZ_TITLE ? '' : effectiveTitle,
         }),
       });
       const rawBody = await response.text();
@@ -209,7 +214,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
         // Auto-rescue with Offline parser when text is available
         const fallbackText = (params?.textOverride ?? rawText).trim();
         if (fallbackText && !(params?.fileBase64 ?? uploadedFileInfo?.base64)) {
-          const offline = parseQuizText(fallbackText, quizTitle);
+          const offline = parseQuizText(fallbackText, effectiveTitle);
           if (offline.questions.length > 0) {
             const applied =
               pendingAnswerKey.length > 0
@@ -234,13 +239,17 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
       }
       if (!data.questions || data.questions.length === 0) {
         if (preflightOffline && preflightOffline.questions.length > 0) {
-          setParsedQuestions(preflightOffline.questions);
+          const applied =
+            pendingAnswerKey.length > 0
+              ? mergeAnswerKeyIntoQuestions(preflightOffline.questions, pendingAnswerKey)
+              : { questions: preflightOffline.questions, matchedCount: 0 };
+          setParsedQuestions(applied.questions);
           setSubject(preflightOffline.subject);
           if (preflightOffline.title) setQuizTitle(preflightOffline.title);
           setWarnings(preflightOffline.warnings);
-          syncDuration(Math.max(5, Math.min(120, preflightOffline.questions.length * 2)));
+          syncDuration(Math.max(5, Math.min(120, applied.questions.length * 2)));
           setStatusMessage(
-            `Đã dùng bộ đọc trực tiếp trích xuất trọn vẹn ${preflightOffline.questions.length} câu hỏi!`
+            `Đã dùng bộ đọc trực tiếp trích xuất trọn vẹn ${applied.questions.length} câu hỏi!`
           );
           return;
         }
@@ -263,7 +272,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
           ? mergeAnswerKeyIntoQuestions(baseQuestions, pendingAnswerKey)
           : { questions: baseQuestions, matchedCount: 0 };
       setQuizTitle(
-        (useOfflineInstead ? preflightOffline?.title : data.title) || quizTitle
+        (useOfflineInstead ? preflightOffline?.title : data.title) || effectiveTitle
       );
       setSubject(
         (useOfflineInstead ? preflightOffline?.subject : data.subject) || subject
@@ -280,7 +289,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
     } catch {
       const fallbackText = (params?.textOverride ?? rawText).trim();
       if (fallbackText && !(params?.fileBase64 ?? uploadedFileInfo?.base64)) {
-        const offline = parseQuizText(fallbackText, quizTitle);
+        const offline = parseQuizText(fallbackText, effectiveTitle);
         if (offline.questions.length > 0) {
           const applied =
             pendingAnswerKey.length > 0
@@ -305,25 +314,48 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
     }
   };
 
-  const handleOfflineParse = (textToParse = rawText, titleOverride?: string) => {
+  const handleOfflineParse = (
+    textToParse = rawText,
+    titleOverride?: string,
+    extraFallbackKeys?: AnswerKeyEntry[]
+  ) => {
     setErrorMsg(null);
     setStatusMessage(null);
     const result = parseQuizText(textToParse, titleOverride ?? quizTitle);
+    let questions = result.questions;
+
+    // Fill any still-missing answers using Word XML standout-color detection (e.g. red answers in Azota/McMix)
+    let colorMatched = 0;
+    if (extraFallbackKeys && extraFallbackKeys.length > 0 && questions.length > 0) {
+      const byNum = new Map(extraFallbackKeys.map((e) => [e.number, e]));
+      questions = questions.map((q, idx) => {
+        if (!isQuestionMissingAnswer(q)) return q;
+        const hit = byNum.get(idx + 1);
+        if (q.type === 'mcq' && hit?.correctOption) {
+          colorMatched += 1;
+          return { ...q, correctOption: hit.correctOption, answerMissing: false };
+        }
+        return q;
+      });
+    }
+
     const applied =
       pendingAnswerKey.length > 0
-        ? mergeAnswerKeyIntoQuestions(result.questions, pendingAnswerKey)
-        : { questions: result.questions, matchedCount: 0 };
+        ? mergeAnswerKeyIntoQuestions(questions, pendingAnswerKey)
+        : { questions, matchedCount: 0 };
     setParsedQuestions(applied.questions);
-    setWarnings(result.warnings);
+    const remainingMissing = countMissingAnswers(applied.questions);
+    setWarnings(colorMatched > 0 && remainingMissing === 0 ? [] : result.warnings);
     if (applied.questions.length > 0) {
       setSubject(result.subject);
       if (result.title) setQuizTitle(result.title);
       syncDuration(Math.max(5, Math.min(120, applied.questions.length * 2)));
-      const missingNow = countMissingAnswers(applied.questions);
       setStatusMessage(
-        missingNow > 0
-          ? `Đã trích xuất ${applied.questions.length} câu (${missingNow} câu chưa có đáp án — thả file đáp án vào ô bên cạnh nếu có).`
-          : `Đã tạo xem trước ${applied.questions.length} câu hỏi (${result.formatDetected.toUpperCase()}).`
+        remainingMissing > 0
+          ? `Đã trích xuất ${applied.questions.length} câu (${remainingMissing} câu chưa có đáp án — thả file đáp án vào ô bên cạnh nếu có).`
+          : colorMatched > 0
+            ? `Đã trích xuất ${applied.questions.length} câu (tự nhận diện ${colorMatched} đáp án tô màu chữ trong file Word)!`
+            : `Đã tạo xem trước ${applied.questions.length} câu hỏi (${result.formatDetected.toUpperCase()}).`
       );
     } else if (result.warnings.length > 0) {
       setErrorMsg(result.warnings[0]);
@@ -359,7 +391,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
 
     const isTextLike =
       file.type.startsWith('text/') ||
-      /\.(txt|md|csv|json)$/i.test(file.name);
+      /\.(txt|md|csv|tsv|json|tex)$/i.test(file.name);
 
     if (isTextLike) {
       try {
@@ -442,16 +474,16 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
   const processFile = async (file: File) => {
     setErrorMsg(null);
     setStatusMessage(null);
-    const cleanTitle = file.name.replace(/\.[^.]+$/, '');
-    setQuizTitle(cleanTitle || 'Đề thi từ tệp');
+    const cleanTitle = file.name.replace(/\.[^.]+$/, '') || 'Đề thi từ tệp';
 
     const isTextLike =
       file.type.startsWith('text/') ||
-      /\.(txt|md|csv|json)$/i.test(file.name);
+      /\.(txt|md|csv|tsv|json|tex)$/i.test(file.name);
 
     if (isTextLike) {
       try {
         const content = await file.text();
+        setQuizTitle(cleanTitle);
         setUploadedFileInfo({
           name: file.name,
           mimeType: file.type || 'text/plain',
@@ -474,11 +506,15 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
       try {
         const arrayBuffer = await file.arrayBuffer();
         const mammoth = await import('mammoth');
-        const { value: html } = await mammoth.default.convertToHtml(
-          { arrayBuffer },
-          { styleMap: ['highlight => mark', 'u => u'] }
-        );
+        const [{ value: html }, coloredKeys] = await Promise.all([
+          mammoth.default.convertToHtml(
+            { arrayBuffer },
+            { styleMap: ['highlight => mark', 'u => u'] }
+          ),
+          extractColoredMcqAnswersFromDocx(arrayBuffer).catch(() => []),
+        ]);
         const extractedText = preprocessDocxHtml(html);
+        setQuizTitle(cleanTitle);
         setUploadedFileInfo({
           name: file.name,
           mimeType:
@@ -486,7 +522,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
           isBinary: false,
         });
         setRawText(extractedText);
-        handleOfflineParse(extractedText, cleanTitle);
+        handleOfflineParse(extractedText, cleanTitle, coloredKeys);
       } catch {
         setErrorMsg(
           'Không thể đọc tệp Word (.docx) này. Hãy kiểm tra lại tệp không bị đặt mật khẩu hoặc thử lưu lại dạng .docx chuẩn.'
@@ -527,6 +563,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
         return;
       }
 
+      setQuizTitle(cleanTitle);
       setRawText('');
       setUploadedFileInfo({
         name: file.name,
@@ -539,6 +576,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
         fileBase64: base64,
         mimeType,
         fileName: file.name,
+        titleOverride: cleanTitle,
       });
       return;
     }
@@ -629,7 +667,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
             Thả file &amp; Tạo bài test tự động
           </h1>
           <p className="mt-1.5 text-sm text-[var(--color-ink-muted)]">
-            Hỗ trợ file Word (.docx), .txt, .md, .csv, .json, PDF hoặc ảnh chụp đề thi kèm đáp án (kể cả đáp án gạch chân/tô đậm hoặc bảng đáp án cuối trang).
+            Hỗ trợ trọn bộ đề THPT 2025/2026, ĐGNL (HSA, V-ACT, TSA), Azota/McMix, LaTeX (.tex), Word (.docx tô đỏ/gạch chân/bảng Đ-S), Excel/TSV, Aiken, PDF và ảnh chụp.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -686,7 +724,11 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                       e.preventDefault();
                       setIsDragging(true);
                     }}
-                    onDragLeave={() => setIsDragging(false)}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setIsDragging(false);
+                      }
+                    }}
                     onDrop={(e) => {
                       e.preventDefault();
                       setIsDragging(false);
@@ -739,7 +781,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                       <input
                         ref={fileInputRef}
                         type="file"
-                        accept=".docx,.txt,.md,.csv,.json,.pdf,image/*"
+                        accept=".docx,.txt,.md,.csv,.tsv,.json,.tex,.pdf,image/*"
                         className="sr-only"
                         onChange={(e) => {
                           const file = e.target.files?.[0];
@@ -770,7 +812,11 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                       e.preventDefault();
                       setIsDraggingAnswerKey(true);
                     }}
-                    onDragLeave={() => setIsDraggingAnswerKey(false)}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setIsDraggingAnswerKey(false);
+                      }
+                    }}
                     onDrop={(e) => {
                       e.preventDefault();
                       setIsDraggingAnswerKey(false);
@@ -975,6 +1021,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                   <option value="Sinh học">Sinh học</option>
                   <option value="Hóa học">Hóa học</option>
                   <option value="Toán học">Toán học</option>
+                  <option value="Tiếng Anh">Tiếng Anh</option>
                   <option value="Khác">Khác</option>
                 </select>
               </label>
@@ -1045,11 +1092,23 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
             ) : (
               <>
                 <div className="mt-4 max-h-[420px] divide-y divide-[var(--color-border-warm)] overflow-y-auto pr-1">
-                  {parsedQuestions.map((q, idx) => (
+                  {parsedQuestions.map((q, idx) => {
+                    const prevPassage = idx > 0 ? parsedQuestions[idx - 1].passage : undefined;
+                    const showPassageHeader = Boolean(q.passage && q.passage !== prevPassage);
+                    return (
                     <div
                       key={q.id}
                       className="py-4 first:pt-1 last:pb-1"
                     >
+                      {showPassageHeader && q.passage && (
+                        <PassageCard
+                          passage={q.passage}
+                          title={q.passageTitle}
+                          defaultExpanded={false}
+                          compact
+                          className="mb-3"
+                        />
+                      )}
                       <div className="flex items-start justify-between gap-3">
                         <p className="text-xs font-medium text-[var(--color-ink-muted)]">
                           Câu {idx + 1} ·{' '}
@@ -1058,6 +1117,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                             : q.type === 'true_false'
                               ? 'Đúng / Sai (4 ý)'
                               : 'Trả lời ngắn'}
+                          {q.passage && !showPassageHeader ? ' · Đọc hiểu' : ''}
                         </p>
                         <button
                           type="button"
@@ -1069,7 +1129,7 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                         </button>
                       </div>
 
-                      <p className="mt-1.5 text-sm font-medium text-[var(--color-ink)] break-words">
+                      <p className="mt-1.5 whitespace-pre-line text-sm font-medium text-[var(--color-ink)] break-words">
                         <MathText text={q.prompt} />
                       </p>
 
@@ -1146,7 +1206,8 @@ export const QuizDropStudio: React.FC<QuizDropStudioProps> = ({
                         </p>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-[var(--color-border-warm)] pt-4">

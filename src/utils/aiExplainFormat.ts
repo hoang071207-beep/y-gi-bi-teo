@@ -48,7 +48,7 @@ export function sanitizeAiExplanation(raw: string): string {
 }
 
 const SECTION_RE =
-  /^(?:\*\*|-\s*\*\*|•\s*\*\*|-\s*|•\s*)?(Đáp án\s*&\s*Lời giải chi tiết|Đáp án\s*&\s*Bản chất|Loại trừ đáp án sai|Mẹo nhớ nhanh)(?:\*\*)?\s*:\s*(.*)$/i;
+  /^(?:#{1,6}\s*|\d+\s*[.)]\s*|[-•*]\s*)*(?:\*\*)?\s*(Đáp án\s*&\s*Lời giải chi tiết|Đáp án\s*&\s*Bản chất|Loại trừ đáp án sai|Mẹo nhớ nhanh)\s*(?:\*\*)?\s*:\s*(.*)$/i;
 
 export function parseStructuredExplanation(text: string): ExplanationSection[] {
   const cleaned = sanitizeAiExplanation(text);

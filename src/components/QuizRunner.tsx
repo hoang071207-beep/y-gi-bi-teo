@@ -52,6 +52,7 @@ import {
 import { normalizePromptKey } from '../utils/clinicLogic';
 import { parseStructuredExplanation } from '../utils/aiExplainFormat';
 import { MathText } from './MathText';
+import { PassageCard } from './PassageCard';
 import {
   CelebrationConfetti,
   CountUpNumber,
@@ -72,6 +73,7 @@ interface QuizRunnerProps {
     userAnswerSummary: string;
     diagnosis: MistakeDiagnosis;
     note: string;
+    preserveProgress?: boolean;
   }) => void;
   onRemoveFromClinic?: (question: QuizQuestion) => void;
   onSaveManyToClinic?: (
@@ -202,7 +204,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
     done: number;
     total: number;
   } | null>(null);
-  const batchAbortRef = useRef(false);
+  const batchRunIdRef = useRef(0);
+  const isMountedRef = useRef(true);
 
   // Review view filter & pagination states
   const REVIEW_PAGE_SIZE = 30;
@@ -238,6 +241,8 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   const activeQuizId = activeQuiz?.id ?? null;
   const activeQuizDuration = activeQuiz?.durationMinutes ?? 15;
   const prevQuizIdRef = useRef<string | null>(activeQuizId);
+  const activeQuizIdRef = useRef<string | null>(activeQuizId);
+  activeQuizIdRef.current = activeQuizId;
 
   // Reset runner ONLY when switching to a different quiz ID (not when explanation is cached on activeQuiz,
   // and preserve the submitted results screen when returning from another tab)
@@ -266,7 +271,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
       return;
     }
 
-    batchAbortRef.current = true;
+    batchRunIdRef.current += 1;
     setBatchExplainProgress(null);
     setReviewFilter('all');
     setReviewVisibleCount(REVIEW_PAGE_SIZE);
@@ -323,11 +328,12 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   }, [activeQuiz, activeQuizId, activeQuizDuration, matchingSavedResult]);
 
   // Real-time countdown (resilient to background browser tabs) & clean elapsed clock
+  // Depends on activeQuizId (not whole activeQuiz object identity) so Practice AI explanations never restart the interval
   useEffect(() => {
     if (
-      !activeQuiz ||
+      !activeQuizId ||
       attemptResult ||
-      timerReadyForQuizId !== activeQuiz.id
+      timerReadyForQuizId !== activeQuizId
     ) {
       return;
     }
@@ -351,7 +357,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
       document.removeEventListener('visibilitychange', onVis);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeQuiz, attemptResult, timerReadyForQuizId, studyMode]);
+  }, [activeQuizId, attemptResult, timerReadyForQuizId, studyMode]);
 
   // Auto-submit cleanly once timer reaches 0 in Exam mode
   useEffect(() => {
@@ -398,8 +404,10 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      batchAbortRef.current = true;
+      isMountedRef.current = false;
+      batchRunIdRef.current += 1;
       const snap = latestDraftRef.current;
       if (
         snap.activeQuiz &&
@@ -526,6 +534,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
       correctAnswerSummary: string,
       options?: { forceRefresh?: boolean }
     ) => {
+      const startedQuizId = activeQuizIdRef.current;
       setExplainingIds((prev) => {
         const next = new Set(prev);
         next.add(question.id);
@@ -538,9 +547,15 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
           correctAnswerSummary,
           options
         );
+        if (!isMountedRef.current || activeQuizIdRef.current !== startedQuizId) {
+          return null;
+        }
         setAiExplanations((prev) => ({ ...prev, [question.id]: text }));
         return text;
       } catch (err) {
+        if (!isMountedRef.current || activeQuizIdRef.current !== startedQuizId) {
+          return null;
+        }
         setExplainErrors((prev) => ({
           ...prev,
           [question.id]:
@@ -550,11 +565,13 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
         }));
         return null;
       } finally {
-        setExplainingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(question.id);
-          return next;
-        });
+        if (isMountedRef.current) {
+          setExplainingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(question.id);
+            return next;
+          });
+        }
       }
     },
     [onExplainQuestion]
@@ -563,7 +580,9 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   const handleBatchExplainWrong = useCallback(
     async (targets: Array<{ question: QuizQuestion; correctAnswerSummary: string }>) => {
       if (targets.length === 0) return;
-      batchAbortRef.current = false;
+      const runId = ++batchRunIdRef.current;
+      const isCancelled = () =>
+        !isMountedRef.current || batchRunIdRef.current !== runId;
       setBatchExplainProgress({ done: 0, total: targets.length });
 
       let cursor = 0;
@@ -571,25 +590,25 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
       const CONCURRENCY = 2;
 
       const worker = async () => {
-        while (!batchAbortRef.current) {
+        while (!isCancelled()) {
           const idx = cursor;
           cursor += 1;
           if (idx >= targets.length) break;
           const item = targets[idx];
           let text = await triggerExplainQuestion(item.question, item.correctAnswerSummary);
           // Retry once with gentle backoff if upstream free-tier AI throttled
-          if (text === null && !batchAbortRef.current) {
+          if (text === null && !isCancelled()) {
             await new Promise((r) => setTimeout(r, 1500));
-            if (!batchAbortRef.current) {
+            if (!isCancelled()) {
               text = await triggerExplainQuestion(item.question, item.correctAnswerSummary);
             }
           }
           completed += 1;
-          if (!batchAbortRef.current) {
+          if (!isCancelled()) {
             setBatchExplainProgress({ done: completed, total: targets.length });
           }
           // Gentle pacing between questions to respect upstream free-tier RPM limits
-          if (!batchAbortRef.current && idx + CONCURRENCY < targets.length) {
+          if (!isCancelled() && idx + CONCURRENCY < targets.length) {
             await new Promise((r) => setTimeout(r, 350));
           }
         }
@@ -598,7 +617,9 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
       await Promise.all(
         Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => worker())
       );
-      setBatchExplainProgress(null);
+      if (!isCancelled()) {
+        setBatchExplainProgress(null);
+      }
     },
     [triggerExplainQuestion]
   );
@@ -669,8 +690,14 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
         }
       }
 
+      const isInteractiveFocus =
+        tag === 'BUTTON' ||
+        tag === 'A' ||
+        Boolean(target?.closest('button, a, [role="button"]'));
+
       if (
         e.key === 'Enter' &&
+        !isInteractiveFocus &&
         studyMode === 'practice' &&
         !isLockedInPractice &&
         isQuestionAnswered(currentQ, answersRef.current[currentQ.id])
@@ -759,7 +786,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
   };
 
   const handleRetake = () => {
-    batchAbortRef.current = true;
+    batchRunIdRef.current += 1;
     setBatchExplainProgress(null);
     clearQuizDraft(activeQuiz.id);
     onClearAttemptResult?.();
@@ -1023,7 +1050,9 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               </p>
               {activeQuiz.sourceType === 'clinic' && (
                 <p className="text-sm font-medium text-[var(--color-sage-med)]">
-                  Phiên tái khám đã tự động cập nhật tiến độ cho các ca bệnh trong Bệnh án lỗi sai.
+                  {activeQuiz.id.startsWith('clinic-retry-')
+                    ? 'Lượt ôn lại câu sai hoàn tất (không ghi đè điểm dự đoán khối B00).'
+                    : 'Phiên tái khám đã tự động cập nhật tiến độ cho các ca bệnh trong Bệnh án lỗi sai.'}
                 </p>
               )}
             </div>
@@ -1048,7 +1077,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  batchAbortRef.current = true;
+                  batchRunIdRef.current += 1;
                   setBatchExplainProgress(null);
                 }}
                 className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[var(--color-rose-med)]/40 bg-[var(--color-rose-tint)] px-4 py-2 text-xs font-semibold text-[var(--color-rose-med)] transition-colors hover:opacity-90 whitespace-nowrap"
@@ -1376,6 +1405,7 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                             userAnswerSummary: qRes.userAnswerSummary,
                             diagnosis: clinicDiagnosis,
                             note: clinicNote,
+                            preserveProgress: isSaved,
                           });
                           setClinicDraftId(null);
                           setClinicNote('');
@@ -1427,7 +1457,17 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                     )}
                   </AnimatePresence>
 
-                  <p className="mt-3 text-base font-medium text-[var(--color-ink)] break-words">
+                  {question.passage && (
+                    <PassageCard
+                      passage={question.passage}
+                      title={question.passageTitle}
+                      defaultExpanded={false}
+                      compact
+                      className="mt-3"
+                    />
+                  )}
+
+                  <p className="mt-3 whitespace-pre-line text-base font-medium text-[var(--color-ink)] break-words">
                     <MathText text={question.prompt} />
                   </p>
 
@@ -1844,7 +1884,16 @@ export const QuizRunner: React.FC<QuizRunnerProps> = ({
                 </button>
               </div>
 
-              <p className="mt-5 text-base font-medium leading-relaxed text-[var(--color-ink)] break-words sm:text-lg">
+              {currentQuestion.passage && (
+                <PassageCard
+                  passage={currentQuestion.passage}
+                  title={currentQuestion.passageTitle}
+                  defaultExpanded
+                  className="mt-4"
+                />
+              )}
+
+              <p className="mt-5 whitespace-pre-line text-base font-medium leading-relaxed text-[var(--color-ink)] break-words sm:text-lg">
                 <MathText text={currentQuestion.prompt} />
               </p>
 

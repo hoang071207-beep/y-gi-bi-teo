@@ -184,3 +184,54 @@ test('gradeQuestion marks MCQ with unset correctOption as incorrect with Chưa c
   assert.equal(result.earnedPoints, 0);
   assert.equal(result.correctAnswerSummary, 'Chưa cập nhật');
 });
+
+test('shuffleQuizQuestions preserves undefined correctOption and answerMissing without fabricating A', () => {
+  const shuffled = shuffleQuizQuestions(
+    [
+      {
+        id: 'q-unanswered',
+        type: 'mcq',
+        subject: 'Hóa học',
+        prompt: 'Câu chưa có đáp án?',
+        options: [
+          { label: 'A', text: 'Một' },
+          { label: 'B', text: 'Hai' },
+          { label: 'C', text: 'Ba' },
+          { label: 'D', text: 'Bốn' },
+        ],
+        answerMissing: true,
+      },
+    ],
+    false,
+    true,
+    () => 0.25
+  );
+  assert.equal(shuffled[0].correctOption, undefined);
+  assert.equal(shuffled[0].answerMissing, true);
+  assert.equal(shuffled[0].options?.length, 4);
+});
+
+test('does not strip trailing letters from non-numeric short answers and returns Chưa cập nhật for empty expected', () => {
+  assert.equal(isShortAnswerMatch('m', 'm'), true);
+  assert.equal(isShortAnswerMatch('g', 'g'), true);
+  assert.equal(isShortAnswerMatch('h', 'h'), true);
+  assert.equal(isShortAnswerMatch('nhôm', 'nhô'), false);
+  assert.equal(isShortAnswerMatch('đồng', 'đồn'), false);
+  assert.equal(isShortAnswerMatch('phenol', 'pheno'), false);
+  assert.equal(isShortAnswerMatch('H2S', 'H2'), false);
+  assert.equal(isShortAnswerMatch('H2S', 'h2s'), true);
+
+  const emptyRes = gradeQuestion(
+    {
+      id: 'sa-empty',
+      type: 'short_answer',
+      subject: 'Toán học',
+      prompt: 'Tính x',
+      correctAnswerText: '',
+      answerMissing: true,
+    },
+    { type: 'short_answer', text: '5' }
+  );
+  assert.equal(emptyRes.isFullyCorrect, false);
+  assert.equal(emptyRes.correctAnswerSummary, 'Chưa cập nhật');
+});

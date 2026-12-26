@@ -83,3 +83,53 @@ test('prioritizes highlighted (<mark>) option over all-bold labels in Word HTML'
   assert.equal(parsed.questions.length, 1);
   assert.equal(parsed.questions[0].correctOption, 'B');
 });
+
+test('does not corrupt underlined Vietnamese words or block bold answer detection, and guards invalid entities', () => {
+  const html = `
+    <p>Câu 1: Phát biểu <u>chính xác</u> nhất về <u>axit</u> <u>duy nhất</u> chứa liên kết <u>A-T</u> và <u>D-glucose</u> &#99999999; &#xFFFFFF;:</p>
+    <p>A. Phương án một</p>
+    <p><strong>B. Phương án hai</strong></p>
+    <p>C. Phương án ba</p>
+    <p>D. Phương án bốn</p>
+    <p>Câu 2: Chỉ gạch chân chữ cái đáp án?</p>
+    <p>A. Sai</p>
+    <p><u>C</u>. Đúng</p>
+    <p>B. Sai nữa</p>
+    <p>D. Cuối</p>
+  `;
+  const text = preprocessDocxHtml(html);
+  assert.ok(!text.includes('*chính xác'));
+  assert.ok(!text.includes('*axit'));
+  assert.ok(!text.includes('*duy nhất'));
+  assert.ok(!text.includes('*A-T'));
+  assert.ok(!text.includes('*D-glucose'));
+  assert.ok(text.includes('*B. Phương án hai'));
+  assert.ok(text.includes('*C. Đúng'));
+  const parsed = parseQuizText(text, 'Word Underline Guard');
+  assert.equal(parsed.questions.length, 2);
+  assert.equal(parsed.questions[0].correctOption, 'B');
+});
+
+test('extracts single-cell English THPT answer grid (1. C | 2. D) and preserves passage <u> underlines', () => {
+  const html = `
+    <p>Read the passage and mark the letter A, B, C or D on your answer sheet to indicate the best answer to each of the following questions from 1 to 2.</p>
+    <p>The opportunity cost amounts to the net gain <u>relinquished</u> when resources are diverted.</p>
+    <p>Question 1. The word <u>relinquished</u> is closest in meaning to ______.</p>
+    <p>A. made up</p><p>B. given up</p><p>C. filled up</p><p>D. ended up</p>
+    <p>Question 2. Which option is correct?</p>
+    <p>A. First</p><p>B. Second</p><p>C. Third</p><p>D. Fourth</p>
+    <p>ĐÁP ÁN CHÍNH THỨC</p>
+    <table>
+      <tr><td>1. B</td><td>2. D</td></tr>
+    </table>
+  `;
+  const text = preprocessDocxHtml(html);
+  assert.ok(text.includes('<u>relinquished</u>'));
+  assert.ok(text.includes('1.B 2.D'));
+  const parsed = parseQuizText(text, 'Đề Tiếng Anh Word');
+  assert.equal(parsed.subject, 'Tiếng Anh');
+  assert.equal(parsed.questions.length, 2);
+  assert.ok(parsed.questions[0].passage?.includes('<u>relinquished</u>'));
+  assert.equal(parsed.questions[0].correctOption, 'B');
+  assert.equal(parsed.questions[1].correctOption, 'D');
+});

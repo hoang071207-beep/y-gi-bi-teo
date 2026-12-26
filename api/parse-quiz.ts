@@ -59,11 +59,33 @@ const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 const QUIZ_JSON_SCHEMA = {
   type: 'object',
   properties: {
-    title: { type: 'string', description: 'Short Vietnamese title for the exam pack' },
+    title: { type: 'string', description: 'Short Vietnamese or exam title for the exam pack' },
     subject: {
       type: 'string',
-      enum: ['Sinh học', 'Hóa học', 'Toán học', 'Khác'],
+      enum: ['Sinh học', 'Hóa học', 'Toán học', 'Tiếng Anh', 'Khác'],
       description: 'Detected subject',
+    },
+    passages: {
+      type: 'array',
+      description:
+        'Shared reading passages, cloze texts, flyers, leaflets, or case-study contexts used by multiple questions. Include each shared passage ONCE here and reference it via passageId on questions.',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Short unique ID such as p1, p2, p3' },
+          title: {
+            type: 'string',
+            description:
+              'Short instruction or heading, e.g. "Read the following passage (Questions 6–10)"',
+          },
+          content: {
+            type: 'string',
+            description:
+              'Full passage text preserving paragraph breaks (\\n\\n), numbered blanks like (6)______, insertion markers [I]-[IV], and wrapping underlined words/sentences with <u>...</u>',
+          },
+        },
+        required: ['id', 'content'],
+      },
     },
     questions: {
       type: 'array',
@@ -76,7 +98,11 @@ const QUIZ_JSON_SCHEMA = {
           },
           subject: {
             type: 'string',
-            enum: ['Sinh học', 'Hóa học', 'Toán học', 'Khác'],
+            enum: ['Sinh học', 'Hóa học', 'Toán học', 'Tiếng Anh', 'Khác'],
+          },
+          passageId: {
+            type: 'string',
+            description: 'Optional ID matching an entry in top-level passages[]',
           },
           prompt: { type: 'string' },
           options: {
@@ -98,9 +124,9 @@ const QUIZ_JSON_SCHEMA = {
               properties: {
                 label: { type: 'string', enum: ['a', 'b', 'c', 'd'] },
                 text: { type: 'string' },
-                isTrue: { type: 'boolean' },
+                isTrue: { type: 'boolean', nullable: true },
               },
-              required: ['label', 'text', 'isTrue'],
+              required: ['label', 'text'],
             },
           },
           correctAnswerText: { type: 'string' },
@@ -191,6 +217,8 @@ function consumeRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: nu
 function safeParseJson<T>(raw: string): T {
   const cleaned = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^[\s\S]*?<\/think>/i, '')
+    .replace(/<think>[\s\S]*$/i, '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
@@ -258,7 +286,7 @@ async function callOpenAICompatibleJson(params: {
     body: JSON.stringify({
       model: params.model,
       temperature: 0.1,
-      max_tokens: 6000,
+      max_tokens: 8192,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: params.systemInstruction },
@@ -288,13 +316,29 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 }
 
-function toBool(value: unknown): boolean {
+const ALLOWED_SUBJECTS = new Set(['Sinh học', 'Hóa học', 'Toán học', 'Tiếng Anh', 'Khác']);
+const ALLOWED_QUESTION_TYPES = new Set(['mcq', 'true_false', 'short_answer']);
+const OPTION_LABELS = ['A', 'B', 'C', 'D'] as const;
+const SUB_ITEM_LABELS = ['a', 'b', 'c', 'd'] as const;
+const MAX_TEXT_LENGTH = 150_000;
+
+function toOptionalBool(value: unknown): boolean | undefined {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return value !== 0;
   if (typeof value === 'string') {
-    return /^(?:true|t|đ|đúng|dung|d|1|yes)$/iu.test(value.trim());
+    const trimmed = value.trim();
+    if (/^(?:true|t|đ|đúng|dung|d|1|yes)$/iu.test(trimmed)) return true;
+    if (/^(?:false|f|s|sai|0|no)$/iu.test(trimmed)) return false;
   }
-  return false;
+  return undefined;
+}
+
+function normalizeSubjectValue(value: unknown, fallback = 'Khác'): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (ALLOWED_SUBJECTS.has(trimmed)) return trimmed;
+  }
+  return ALLOWED_SUBJECTS.has(fallback) ? fallback : 'Khác';
 }
 
 async function handleParseQuiz(req: ApiRequest, res: ApiResponse) {
@@ -312,21 +356,43 @@ async function handleParseQuiz(req: ApiRequest, res: ApiResponse) {
     }
   }
 
-  const body = (rawBody ?? {}) as {
-    mode?: 'quiz' | 'answer_key';
-    text?: string;
-    fileBase64?: string;
-    mimeType?: string;
-    fileName?: string;
-    titleHint?: string;
-    questionCount?: number;
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return res.status(400).json({ error: 'Dữ liệu gửi lên không hợp lệ.' });
+  }
+
+  const body = rawBody as {
+    mode?: unknown;
+    text?: unknown;
+    fileBase64?: unknown;
+    mimeType?: unknown;
+    fileName?: unknown;
+    titleHint?: unknown;
+    questionCount?: unknown;
   };
 
+  if (body.mode !== undefined && body.mode !== 'quiz' && body.mode !== 'answer_key') {
+    return res.status(400).json({ error: 'Trường mode không hợp lệ (chỉ hỗ trợ quiz hoặc answer_key).' });
+  }
   if (body.text !== undefined && typeof body.text !== 'string') {
     return res.status(400).json({ error: 'Trường text phải là chuỗi văn bản.' });
   }
   if (body.fileBase64 !== undefined && typeof body.fileBase64 !== 'string') {
     return res.status(400).json({ error: 'Trường fileBase64 không hợp lệ.' });
+  }
+  if (body.mimeType !== undefined && typeof body.mimeType !== 'string') {
+    return res.status(400).json({ error: 'Trường mimeType phải là chuỗi văn bản.' });
+  }
+  if (body.fileName !== undefined && typeof body.fileName !== 'string') {
+    return res.status(400).json({ error: 'Trường fileName phải là chuỗi văn bản.' });
+  }
+  if (body.titleHint !== undefined && typeof body.titleHint !== 'string') {
+    return res.status(400).json({ error: 'Trường titleHint phải là chuỗi văn bản.' });
+  }
+
+  if (body.text && body.text.length > MAX_TEXT_LENGTH) {
+    return res.status(400).json({
+      error: 'Văn bản quá dài để AI xử lý một lần (tối đa 150.000 ký tự). Hãy chia nhỏ đề hoặc dùng "Phân tích nhanh (Offline)".',
+    });
   }
 
   if ((!body.text || !body.text.trim()) && !body.fileBase64) {
@@ -340,7 +406,7 @@ async function handleParseQuiz(req: ApiRequest, res: ApiResponse) {
     });
   }
 
-  const normalizedMime = body.mimeType?.trim().toLowerCase() ?? '';
+  const normalizedMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
   if (body.fileBase64 && (!normalizedMime || !ALLOWED_MIME_TYPES.has(normalizedMime))) {
     return res.status(400).json({
       error: 'Định dạng tệp chưa được AI hỗ trợ (chỉ hỗ trợ PDF, JPG, PNG, WebP).',
@@ -390,26 +456,32 @@ async function handleParseQuiz(req: ApiRequest, res: ApiResponse) {
   const isAnswerKeyMode = body.mode === 'answer_key';
 
   const systemInstruction = isAnswerKeyMode
-    ? `Bạn là trợ lý trích xuất BẢNG ĐÁP ÁN đề thi THPT / đại học khối B (Toán, Hóa, Sinh) sang JSON chính xác tuyệt đối.
+    ? `Bạn là trợ lý trích xuất BẢNG ĐÁP ÁN đề thi THPT 2025/2026, ĐGNL (HSA, V-ACT, TSA) và đại học (Toán, Lý, Hóa, Sinh, Tiếng Anh và các môn khác) sang JSON chính xác tuyệt đối.
 Quy tắc bắt buộc:
-1. Trích xuất ĐẦY ĐỦ số thứ tự câu (number: 1, 2, 3...) và đáp án tương ứng từ bảng đáp án, ảnh chụp hoặc văn bản.
+1. Trích xuất ĐẦY ĐỦ số thứ tự câu (number: 1, 2, 3...) và đáp án tương ứng từ bảng đáp án, ảnh chụp hoặc văn bản (kể cả bảng nhiều cột "1. C | 2. D", bảng 2 hàng Câu/Chọn, hoặc bảng Đúng/Sai 5 hàng a/b/c/d chuẩn Bộ GD&ĐT).
 2. Với câu trắc nghiệm: điền "correctOption" ("A"|"B"|"C"|"D").
 3. Với câu Đúng/Sai 4 ý: điền "trueFalseMap": {"a": true/false, "b": true/false, "c": true/false, "d": true/false}.
-4. Với câu trả lời ngắn: điền "correctAnswerText" (giữ nguyên số/dấu phẩy).
+4. Với câu trả lời ngắn: điền "correctAnswerText" (giữ nguyên số âm, dấu phẩy thập phân hoặc phân số như "-3/4", "12,5").
 5. Chỉ điền "explanation" nếu tài liệu có sẵn lời giải; nếu không có thì để trống.`
-    : `Bạn là trợ lý chuyển đổi đề thi THPT / đại học khối B (Toán, Hóa, Sinh) tại Việt Nam sang JSON có cấu trúc chính xác tuyệt đối.
+    : `Bạn là trợ lý chuyển đổi MỌI dạng đề thi THPT 2025/2026 (GDPT 2018), ĐGNL (HSA, V-ACT, TSA), Azota/McMix và đại học tại Việt Nam (Toán, Hóa, Sinh, Tiếng Anh, Lý, Sử, Địa, GDKTPL, Tin học, Y Dược...) sang JSON có cấu trúc chính xác tuyệt đối.
 Quy tắc bắt buộc:
-1. Trích xuất ĐẦY ĐỦ 100% tất cả câu hỏi theo đúng thứ tự, GIỮ NGUYÊN VĂN nội dung câu hỏi và công thức (bọc công thức bằng $...$ nếu cần). Không bỏ sót, không tự chế thêm câu.
-2. Phân loại đúng dạng câu hỏi:
+1. Trích xuất ĐẦY ĐỦ 100% tất cả câu hỏi theo đúng thứ tự (từ câu 1 tới câu cuối), GIỮ NGUYÊN VĂN nội dung câu hỏi và công thức (bọc công thức Toán/Hóa/Sinh bằng $...$ nếu cần; với tiền tệ tiếng Anh như $5,000 giữ nguyên không bọc LaTeX). Nếu câu hỏi kèm bảng số liệu nhỏ trong ảnh/PDF, tóm tắt thành văn bản/bảng gọn dễ đọc ngay trong ngữ liệu/câu hỏi. Không bỏ sót, không tự chế thêm câu. Bỏ qua dòng chân trang / tiêu đề trang lặp lại ("Trang 1/4", "Mã đề thi...", "THE END", "HẾT", "Thí sinh không được sử dụng tài liệu").
+2. ĐOẠN VĂN / NGỮ LIỆU CHÙM CÂU HỎI (áp dụng cho cả Tiếng Anh đọc hiểu/điền khuyết/flyer/leaflet lẫn chùm câu hỏi THPT 2025 / ĐGNL HSA / V-ACT / TSA như "Dựa vào thông tin dưới đây để trả lời các câu từ X đến Y", thí nghiệm khoa học, bảng số liệu):
+   - Đặt MỖI ngữ liệu dùng chung ĐÚNG 1 LẦN vào mảng "passages" ở cấp cao nhất với "id" ngắn ("p1", "p2", "p3"...), "title" ngắn gọn, và "content" giữ nguyên xuống dòng (\\n\\n), chỗ trống đánh số (6)______, ký hiệu chèn câu [I]-[IV].
+   - BẮT BUỘC bọc các từ/câu được GẠCH CHÂN trong bài đọc bằng thẻ <u>...</u> (ví dụ: <u>relinquished</u>, <u>they</u>) để học sinh thấy đúng từ được hỏi.
+   - Trên từng câu hỏi thuộc ngữ liệu đó, chỉ điền "passageId": "p1" (KHÔNG chép lặp lại cả đoạn văn vào từng câu để tránh tràn JSON).
+   - Với câu điền khuyết không có lời dẫn sau số câu (VD: "Question 6. A. ... B. ..."), ghi "prompt" ngắn gọn là "Chọn đáp án đúng để điền vào chỗ trống (6)." kèm đúng "passageId".
+3. Phân loại đúng dạng câu hỏi:
    - "mcq": trắc nghiệm 4 lựa chọn A, B, C, D. Điền options (không lặp lại chữ "A."/"B." ở đầu text).
-   - "true_false": câu Đúng/Sai 4 ý a, b, c, d (điền subItems).
-   - "short_answer": câu trả lời ngắn / điền số (điền correctAnswerText).
-3. NHẬN DIỆN ĐÁP ÁN TRỰC QUAN CỰC KỲ CẨN THẬN (đặc biệt trên ảnh chụp & PDF):
-   - Soi kỹ từng ký tự A, B, C, D (và a, b, c, d) trong mỗi câu: chỉ cần MỘT phương án có dấu **KHOANH TRÒN** (vòng tròn/elip bằng bút mực, bút bi xanh/đỏ/đen, bút chì nét mảnh quanh chữ cái A/B/C/D hoặc quanh cả phương án), **IN ĐẬM (bold)**, **GẠCH CHÂN (underlined)**, **TÔ MÀU / HIGHLIGHT / ĐỔI MÀU CHỮ**, **ĐÓNG KHUNG**, **TÔ ĐEN CHẤM TRÒN**, hoặc có **KÝ HIỆU** kế bên (*, ✓, ✔, ●, →, [x], Ⓐ/Ⓑ/Ⓒ/Ⓓ), thì ĐÓ CHÍNH LÀ ĐÁP ÁN ĐÚNG — bắt buộc điền chữ cái đó vào "correctOption" (hoặc isTrue).
-   - Hãy kiểm tra kỹ các nét khoanh tay quanh chữ A, B, C, D trước khi kết luận thiếu đáp án!
-   - Nếu có bảng đáp án ở cuối tài liệu, hãy ghép chính xác về từng câu.
-   - Chỉ để trống "correctOption" / "correctAnswerText" khi câu hỏi hoàn toàn sạch, KHÔNG có bất kỳ dấu khoanh, tô màu, gạch chân hay đánh dấu nào.
-4. CHỈ điền "explanation" khi tài liệu gốc ĐÃ CÓ SẴN lời giải. Nếu tài liệu chưa có lời giải, hãy để trống (không tự viết thêm để tránh cắt ngang JSON).`;
+     * LƯU Ý CÂU SẮP XẾP TIẾNG ANH (có các câu nhỏ a. b. c. d. e. kèm 4 phương án A. B. C. D.): đây là "type": "mcq", đưa toàn bộ a., b., c., d., e. (mỗi ý 1 dòng \\n) vào "prompt" và 4 phương án vào "options". KHÔNG xếp nhầm sang "true_false".
+   - "true_false": câu Đúng/Sai 4 ý a, b, c, d (Phần II THPT 2025 hoặc TSA — điền subItems).
+   - "short_answer": câu trả lời ngắn / điền số (Phần III THPT 2025, HSA, TSA — điền correctAnswerText, giữ nguyên dấu âm/phân số như "-3/4", "12,5").
+4. NHẬN DIỆN ĐÁP ÁN TRỰC QUAN & BẢNG ĐÁP ÁN CUỐI TRANG CỰC KỲ CẨN THẬN:
+   - Nếu có bảng đáp án cuối trang (VD: "ĐÁP ÁN CHÍNH THỨC", "HẾT" + bảng Câu/Chọn, bảng Đ/S 5 hàng a/b/c/d): kiểm tra **Mã đề** ở trang đầu (nếu có nhiều mã đề trong bảng đáp án, CHỈ lấy đúng mã đề khớp đề thi) và ghép đủ 100% vào từng câu.
+   - Nếu có phần "Lời giải" kèm "Chọn A" / "Đáp án đúng là B", trích xuất chính xác đáp án đó.
+   - Trên ảnh chụp/PDF không có bảng đáp án cuối, soi kỹ từng phương án A, B, C, D (và a, b, c, d): nếu có duy nhất MỘT phương án được **CHỮ ĐỎ / ĐỔI MÀU**, **KHOANH TRÒN TAY**, **IN ĐẬM**, **GẠCH CHÂN**, **TÔ MÀU / HIGHLIGHT**, **ĐÓNG KHUNG**, **TÔ ĐEN** hoặc có ký hiệu (*, ✓, ✔, ●, →, [x], Ⓐ–Ⓓ), đó chính là đáp án đúng.
+   - Chỉ để trống đáp án khi câu hoàn toàn sạch và không có bảng đáp án đi kèm.
+5. CHỈ điền "explanation" khi tài liệu gốc ĐÃ CÓ SẴN lời giải. Nếu tài liệu chưa có lời giải, hãy để trống để JSON gọn và không bị cắt ngang.`;
 
   const promptText = isAnswerKeyMode
     ? `Trích xuất toàn bộ đáp án theo đúng số thứ tự câu (gợi ý số câu trong đề: ${body.questionCount || 'không rõ'}, tên file: ${body.fileName || 'Không rõ'}) và xuất JSON đúng schema.${body.text ? `\n\nNội dung bảng đáp án:\n${body.text}` : ''}`
@@ -429,8 +501,19 @@ Quy tắc bắt buộc:
 
   let rawOutput = '';
   let lastError: unknown = null;
-  const deadline = Date.now() + 48000;
+  const deadline = Date.now() + 55000;
   const hasTime = () => Date.now() < deadline;
+
+  const hasUsefulExtraction = (jsonText: string): boolean => {
+    try {
+      const parsed = safeParseJson<{ questions?: unknown[]; answers?: unknown[] }>(jsonText);
+      return isAnswerKeyMode
+        ? Array.isArray(parsed.answers) && parsed.answers.length > 0
+        : Array.isArray(parsed.questions) && parsed.questions.length > 0;
+    } catch {
+      return false;
+    }
+  };
 
   // Tier 1: Gemini (prefer stronger vision model first when reading PDF/image scans)
   const geminiQueue = hasBinary ? GEMINI_VISION_MODELS : GEMINI_MODELS;
@@ -447,16 +530,16 @@ Quy tắc bắt buộc:
             config: {
               systemInstruction,
               temperature: 0.1,
-              maxOutputTokens: 8192,
+              maxOutputTokens: 32768,
               responseMimeType: 'application/json',
               responseJsonSchema: schema,
             },
           }),
-          Math.max(3000, Math.min(20000, deadline - Date.now())),
+          Math.max(4000, Math.min(hasBinary ? 45000 : 22000, deadline - Date.now())),
           `Gemini(${modelName})`
         );
         const text = response.text?.trim();
-        if (text) {
+        if (text && hasUsefulExtraction(text)) {
           rawOutput = text;
           break;
         }
@@ -478,11 +561,15 @@ Quy tắc bắt buộc:
 }`
       : `{
   "title": "Tên đề thi",
-  "subject": "Sinh học | Hóa học | Toán học | Khác",
+  "subject": "Sinh học | Hóa học | Toán học | Tiếng Anh | Khác",
+  "passages": [
+    { "id": "p1", "title": "Tiêu đề/chỉ dẫn bài đọc (tùy chọn)", "content": "Nội dung đoạn văn chung, giữ nguyên <u>từ gạch chân</u>" }
+  ],
   "questions": [
     {
       "type": "mcq | true_false | short_answer",
-      "subject": "Sinh học | Hóa học | Toán học | Khác",
+      "subject": "Sinh học | Hóa học | Toán học | Tiếng Anh | Khác",
+      "passageId": "p1 (tùy chọn, nếu thuộc đoạn văn chung)",
       "prompt": "Nguyên văn câu hỏi",
       "options": [{"label": "A", "text": "..."}, {"label": "B", "text": "..."}, {"label": "C", "text": "..."}, {"label": "D", "text": "..."}],
       "correctOption": "A | B | C | D",
@@ -493,16 +580,6 @@ Quy tắc bắt buộc:
   ]
 }`;
     const jsonSchemaHint = `${promptText}\n\nBẮT BUỘC trả về DUY NHẤT một đối tượng JSON hợp lệ đúng chính xác các tên khóa trong mẫu sau (không bọc markdown, không giải thích):\n${schemaGuide}`;
-    const hasUsefulExtraction = (jsonText: string): boolean => {
-      try {
-        const parsed = safeParseJson<{ questions?: unknown[]; answers?: unknown[] }>(jsonText);
-        return isAnswerKeyMode
-          ? Array.isArray(parsed.answers) && parsed.answers.length > 0
-          : Array.isArray(parsed.questions) && parsed.questions.length > 0;
-      } catch {
-        return false;
-      }
-    };
     if (groqKeys.length > 0) {
       for (const gKey of groqKeys) {
         if (rawOutput || !hasTime()) break;
@@ -589,22 +666,24 @@ Quy tắc bắt buộc:
             typeof a?.correctOption === 'string' && /^[A-D]$/i.test(a.correctOption.trim())
               ? a.correctOption.trim().toUpperCase()
               : undefined;
+          const tfEntries =
+            a?.trueFalseMap && typeof a.trueFalseMap === 'object' && !Array.isArray(a.trueFalseMap)
+              ? Object.entries(a.trueFalseMap)
+                  .filter(([k]) => /^[a-d]$/i.test(k))
+                  .map(([k, v]) => [k.toLowerCase(), toOptionalBool(v)] as const)
+                  .filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')
+              : [];
           const tfMap: Record<string, boolean> | undefined =
-            a?.trueFalseMap && typeof a.trueFalseMap === 'object'
-              ? Object.fromEntries(
-                  Object.entries(a.trueFalseMap)
-                    .filter(([k]) => /^[a-d]$/i.test(k))
-                    .map(([k, v]) => [k.toLowerCase(), toBool(v)])
-                )
-              : undefined;
+            tfEntries.length > 0 ? Object.fromEntries(tfEntries) : undefined;
+          const answerTextRaw =
+            a?.correctAnswerText !== undefined && a?.correctAnswerText !== null
+              ? String(a.correctAnswerText).trim()
+              : '';
           return {
             number: num,
             correctOption: opt,
-            trueFalseMap: tfMap && Object.keys(tfMap).length > 0 ? tfMap : undefined,
-            correctAnswerText:
-              a?.correctAnswerText !== undefined && a?.correctAnswerText !== null
-                ? String(a.correctAnswerText).trim() || undefined
-                : undefined,
+            trueFalseMap: tfMap,
+            correctAnswerText: answerTextRaw !== '' ? answerTextRaw : undefined,
             explanation: a?.explanation ? String(a.explanation).trim() : undefined,
           };
         })
@@ -615,47 +694,120 @@ Quy tắc bắt buộc:
     const parsed = safeParseJson<{
       title?: string;
       subject?: string;
+      passages?: Array<Record<string, unknown>>;
       questions?: Array<Record<string, unknown>>;
     }>(rawOutput);
 
-    const questions = (parsed.questions ?? [])
+    const passageMap = new Map<string, { title?: string; content: string }>();
+    if (Array.isArray(parsed.passages)) {
+      for (const p of parsed.passages) {
+        if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
+        const pId = typeof p.id === 'string' ? p.id.trim() : '';
+        const pContent = typeof p.content === 'string' ? p.content.trim() : '';
+        const pTitle = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : undefined;
+        if (pId && pContent) {
+          passageMap.set(pId, { title: pTitle, content: pContent });
+        }
+      }
+    }
+
+    const parsedSubject = normalizeSubjectValue(parsed.subject, 'Khác');
+    const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+    const questions = rawQuestions
+      .filter((q): q is Record<string, unknown> => Boolean(q && typeof q === 'object' && !Array.isArray(q)))
       .map((q, idx) => {
         const rawOpts = Array.isArray(q.options)
-          ? (q.options as Array<{ label?: string; text?: string }>).map((o) => {
-              const label = String(o.label ?? 'A').toUpperCase().slice(0, 1);
-              return { label, text: cleanOptionText(label, String(o.text ?? '')) };
-            })
+          ? q.options
+              .filter(
+                (o): o is Record<string, unknown> =>
+                  Boolean(o && typeof o === 'object' && !Array.isArray(o))
+              )
+              .slice(0, 4)
+              .map((o, oIdx) => {
+                const candidate = String(o.label ?? '').trim().toUpperCase().slice(0, 1);
+                const label = (OPTION_LABELS as readonly string[]).includes(candidate)
+                  ? candidate
+                  : OPTION_LABELS[oIdx] ?? 'A';
+                return { label, text: cleanOptionText(label, String(o.text ?? '')) };
+              })
           : undefined;
+
+        let missingSubBool = false;
         const rawSubs = Array.isArray(q.subItems)
-          ? (q.subItems as Array<{ label?: string; text?: string; isTrue?: boolean }>).map((s) => {
-              const label = String(s.label ?? 'a').toLowerCase().slice(0, 1);
-              return {
-                label,
-                text: cleanOptionText(label, String(s.text ?? '')),
-                isTrue: toBool(s.isTrue),
-              };
-            })
+          ? q.subItems
+              .filter(
+                (s): s is Record<string, unknown> =>
+                  Boolean(s && typeof s === 'object' && !Array.isArray(s))
+              )
+              .slice(0, 4)
+              .map((s, sIdx) => {
+                const candidate = String(s.label ?? '').trim().toLowerCase().slice(0, 1);
+                const label = (SUB_ITEM_LABELS as readonly string[]).includes(candidate)
+                  ? candidate
+                  : SUB_ITEM_LABELS[sIdx] ?? 'a';
+                const parsedBool = toOptionalBool(s.isTrue);
+                if (parsedBool === undefined) missingSubBool = true;
+                return {
+                  label,
+                  text: cleanOptionText(label, String(s.text ?? '')),
+                  isTrue: parsedBool ?? false,
+                };
+              })
           : undefined;
+
         const rawCorrectOpt =
           typeof q.correctOption === 'string' && /^[A-D]$/i.test(q.correctOption.trim())
             ? q.correctOption.trim().toUpperCase()
             : undefined;
 
-        const qType = q.type ?? 'mcq';
-        const rawAnswerText = q.correctAnswerText ? String(q.correctAnswerText).trim() : '';
+        const qType =
+          typeof q.type === 'string' && ALLOWED_QUESTION_TYPES.has(q.type)
+            ? q.type
+            : rawSubs && rawSubs.length > 0
+              ? 'true_false'
+              : rawOpts && rawOpts.length >= 2
+                ? 'mcq'
+                : 'short_answer';
+
+        const rawAnswerText =
+          q.correctAnswerText !== undefined && q.correctAnswerText !== null
+            ? String(q.correctAnswerText).trim()
+            : '';
+
         const answerMissing =
           (qType === 'mcq' && !rawCorrectOpt) ||
-          (qType === 'short_answer' && !rawAnswerText);
+          (qType === 'true_false' && (!rawSubs || rawSubs.length === 0 || missingSubBool)) ||
+          (qType === 'short_answer' && rawAnswerText === '');
+
+        const passageId = typeof q.passageId === 'string' ? q.passageId.trim() : '';
+        const linkedPassage = passageId ? passageMap.get(passageId) : undefined;
+        const resolvedPassage =
+          linkedPassage?.content ||
+          (typeof q.passage === 'string' && q.passage.trim() ? q.passage.trim() : undefined);
+        const resolvedPassageTitle =
+          linkedPassage?.title ||
+          (typeof q.passageTitle === 'string' && q.passageTitle.trim()
+            ? q.passageTitle.trim()
+            : undefined);
+
+        let promptText = String(q.prompt ?? q.question ?? q.content ?? '').trim();
+        if (!promptText && rawOpts && rawOpts.length >= 2) {
+          promptText = resolvedPassage
+            ? `Chọn đáp án đúng cho câu ${idx + 1} dựa vào đoạn văn trên.`
+            : `Câu ${idx + 1} — Chọn đáp án đúng.`;
+        }
 
         return {
           id: `ai-q-${Date.now()}-${idx + 1}`,
           type: qType,
-          subject: q.subject ?? parsed.subject ?? 'Khác',
-          prompt: String(q.prompt ?? q.question ?? q.content ?? '').trim(),
-          options: rawOpts,
+          subject: normalizeSubjectValue(q.subject, parsedSubject),
+          prompt: promptText,
+          passage: resolvedPassage,
+          passageTitle: resolvedPassageTitle,
+          options: rawOpts && rawOpts.length > 0 ? rawOpts : undefined,
           correctOption: rawCorrectOpt,
-          subItems: rawSubs,
-          correctAnswerText: rawAnswerText || undefined,
+          subItems: rawSubs && rawSubs.length > 0 ? rawSubs : undefined,
+          correctAnswerText: rawAnswerText !== '' ? rawAnswerText : undefined,
           answerMissing: answerMissing || undefined,
           explanation: q.explanation ? String(q.explanation).trim() : undefined,
         };
@@ -663,8 +815,11 @@ Quy tắc bắt buộc:
       .filter((q) => Boolean(q.prompt));
 
     return res.status(200).json({
-      title: parsed.title || body.titleHint || 'Đề thi trích xuất bằng AI',
-      subject: parsed.subject || 'Khác',
+      title:
+        (typeof parsed.title === 'string' && parsed.title.trim()) ||
+        (typeof body.titleHint === 'string' && body.titleHint.trim()) ||
+        'Đề thi trích xuất bằng AI',
+      subject: parsedSubject,
       questions,
     });
   } catch (err) {

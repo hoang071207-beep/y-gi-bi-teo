@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, Share, Smartphone } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -42,46 +43,49 @@ export const PWAInstallButton: React.FC = () => {
           <span>Thêm vào màn hình iPhone</span>
         </button>
 
-        {showIOSGuide && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ios-pwa-title"
-            onClick={() => setShowIOSGuide(false)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          >
+        {showIOSGuide &&
+          typeof document !== 'undefined' &&
+          createPortal(
             <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="ios-pwa-title"
+              onClick={() => setShowIOSGuide(false)}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
             >
-              <h3
-                id="ios-pwa-title"
-                className="font-display text-lg font-semibold text-[var(--color-ink)]"
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-sm rounded-2xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-6"
               >
-                Cài Trạm Ôn Y lên màn hình chính iPhone
-              </h3>
-              <ol className="mt-3 space-y-2 text-sm leading-relaxed text-[var(--color-ink-muted)]">
-                <li>
-                  1. Bấm biểu tượng <Share className="inline h-4 w-4 text-[var(--color-rose-med)]" aria-hidden="true" />{' '}
-                  <strong>Chia sẻ (Share)</strong> ở thanh dưới trình duyệt Safari.
-                </li>
-                <li>
-                  2. Kéo xuống và chọn <strong>Thêm vào MH chính (Add to Home Screen)</strong>.
-                </li>
-                <li>
-                  3. Bấm <strong>Thêm</strong> để mở app toàn màn hình và ôn ngoại tuyến bất kỳ lúc nào.
-                </li>
-              </ol>
-              <button
-                type="button"
-                onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full rounded-lg bg-[var(--color-rose-med)] py-2.5 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)]"
-              >
-                Đã hiểu
-              </button>
-            </div>
-          </div>
-        )}
+                <h3
+                  id="ios-pwa-title"
+                  className="font-display text-lg font-semibold text-[var(--color-ink)]"
+                >
+                  Cài Trạm Ôn Y lên màn hình chính iPhone
+                </h3>
+                <ol className="mt-3 space-y-2 text-sm leading-relaxed text-[var(--color-ink-muted)]">
+                  <li>
+                    1. Bấm biểu tượng <Share className="inline h-4 w-4 text-[var(--color-rose-med)]" aria-hidden="true" />{' '}
+                    <strong>Chia sẻ (Share)</strong> ở thanh dưới trình duyệt Safari.
+                  </li>
+                  <li>
+                    2. Kéo xuống và chọn <strong>Thêm vào MH chính (Add to Home Screen)</strong>.
+                  </li>
+                  <li>
+                    3. Bấm <strong>Thêm</strong> để mở app toàn màn hình và ôn ngoại tuyến bất kỳ lúc nào.
+                  </li>
+                </ol>
+                <button
+                  type="button"
+                  onClick={() => setShowIOSGuide(false)}
+                  className="mt-5 w-full rounded-lg bg-[var(--color-rose-med)] py-2.5 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)]"
+                >
+                  Đã hiểu
+                </button>
+              </div>
+            </div>,
+            document.body
+          )}
       </>
     );
   }

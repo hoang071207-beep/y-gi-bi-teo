@@ -18,13 +18,15 @@ function normalizeText(value?: string): string {
 }
 
 export function buildQuestionExplainKeys(
-  question: Pick<QuizQuestion, 'id' | 'subject' | 'prompt'>,
+  question: Pick<QuizQuestion, 'id' | 'subject' | 'prompt'> &
+    Partial<Pick<QuizQuestion, 'passage'>>,
   correctAnswerSummary?: string
 ): { idKey: string; contentKey: string } {
   const idKey = `id:${question.id}`;
+  const passagePart = normalizeText(question.passage).slice(0, 200);
   const contentKey = `fp:${normalizeText(question.subject)}|${normalizeText(
     question.prompt
-  )}|${normalizeText(correctAnswerSummary)}`;
+  )}|${normalizeText(correctAnswerSummary)}${passagePart ? `|${passagePart}` : ''}`;
   return { idKey, contentKey };
 }
 
@@ -44,7 +46,8 @@ function readCacheMap(storage: StorageLike | null): Record<string, string> {
 }
 
 export function getCachedAiExplanation(
-  question: Pick<QuizQuestion, 'id' | 'subject' | 'prompt' | 'explanation'>,
+  question: Pick<QuizQuestion, 'id' | 'subject' | 'prompt' | 'explanation'> &
+    Partial<Pick<QuizQuestion, 'passage'>>,
   correctAnswerSummary?: string,
   storage: StorageLike | null = defaultStorage()
 ): string | undefined {
@@ -60,7 +63,8 @@ export function getCachedAiExplanation(
 }
 
 export function setCachedAiExplanation(
-  question: Pick<QuizQuestion, 'id' | 'subject' | 'prompt'>,
+  question: Pick<QuizQuestion, 'id' | 'subject' | 'prompt'> &
+    Partial<Pick<QuizQuestion, 'passage'>>,
   correctAnswerSummary: string | undefined,
   explanation: string,
   storage: StorageLike | null = defaultStorage()

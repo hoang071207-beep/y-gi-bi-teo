@@ -1,4 +1,4 @@
-export type Subject = 'Sinh học' | 'Hóa học' | 'Toán học' | 'Khác';
+export type Subject = 'Sinh học' | 'Hóa học' | 'Toán học' | 'Tiếng Anh' | 'Khác';
 
 export type QuestionType = 'mcq' | 'true_false' | 'short_answer';
 
@@ -21,6 +21,10 @@ export interface QuizQuestion {
   id: string;
   type: QuestionType;
   prompt: string;
+  /** Optional shared reading passage / cloze text / flyer / leaflet attached to this question. */
+  passage?: string;
+  /** Optional heading or instruction for the shared reading passage. */
+  passageTitle?: string;
   options?: McqOption[];
   correctOption?: OptionLabel;
   subItems?: TrueFalseSubItem[];

@@ -152,15 +152,25 @@ interface CelebrationConfettiProps {
  */
 export const CelebrationConfetti: React.FC<CelebrationConfettiProps> = ({ trigger }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [isActive, setIsActive] = useState(false);
 
   useEffect(() => {
-    if (!trigger) return;
+    if (!trigger) {
+      setIsActive(false);
+      return;
+    }
     if (
       typeof window === 'undefined' ||
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
     ) {
+      setIsActive(false);
       return;
     }
+    setIsActive(true);
+  }, [trigger]);
+
+  useEffect(() => {
+    if (!isActive) return;
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -227,6 +237,7 @@ export const CelebrationConfetti: React.FC<CelebrationConfettiProps> = ({ trigge
         rafId = requestAnimationFrame(frame);
       } else {
         ctx.clearRect(0, 0, width, height);
+        setIsActive(false);
       }
     };
 
@@ -235,9 +246,9 @@ export const CelebrationConfetti: React.FC<CelebrationConfettiProps> = ({ trigge
       cancelAnimationFrame(rafId);
       ctx.clearRect(0, 0, width, height);
     };
-  }, [trigger]);
+  }, [isActive]);
 
-  if (!trigger) return null;
+  if (!isActive) return null;
 
   return (
     <canvas

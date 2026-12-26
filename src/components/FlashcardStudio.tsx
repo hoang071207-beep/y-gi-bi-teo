@@ -32,6 +32,7 @@ const SUBJECTS: Array<Subject | 'Tất cả'> = [
   'Sinh học',
   'Hóa học',
   'Toán học',
+  'Tiếng Anh',
   'Khác',
 ];
 
@@ -84,6 +85,14 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
   const currentCard = filteredCards[safeIndex];
 
   useEffect(() => {
+    if (filteredCards.length === 0 && currentIndex !== 0) {
+      setCurrentIndex(0);
+    } else if (filteredCards.length > 0 && currentIndex >= filteredCards.length) {
+      setCurrentIndex(filteredCards.length - 1);
+    }
+  }, [filteredCards.length, currentIndex]);
+
+  useEffect(() => {
     setIsFlipped(false);
   }, [currentCard?.id, subjectFilter, statusFilter]);
 
@@ -108,6 +117,11 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
     setNewFront('');
     setNewBack('');
     setShowAddForm(false);
+    setStatusFilter('pending');
+    if (subjectFilter !== 'Tất cả' && subjectFilter !== newSubject) {
+      setSubjectFilter('Tất cả');
+    }
+    setCurrentIndex(0);
   };
 
   const handleCreateBulk = (e: React.FormEvent) => {
@@ -194,6 +208,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                       <option value="Sinh học">Sinh học</option>
                       <option value="Hóa học">Hóa học</option>
                       <option value="Toán học">Toán học</option>
+                      <option value="Tiếng Anh">Tiếng Anh</option>
                       <option value="Khác">Khác</option>
                     </select>
                   </label>
@@ -239,6 +254,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                     <option value="Sinh học">Sinh học</option>
                     <option value="Hóa học">Hóa học</option>
                     <option value="Toán học">Toán học</option>
+                    <option value="Tiếng Anh">Tiếng Anh</option>
                     <option value="Khác">Khác</option>
                   </select>
                 </label>
@@ -410,7 +426,11 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
               </p>
               <button
                 type="button"
-                onClick={() => onDeleteFlashcard(currentCard.id)}
+                onClick={() => {
+                  if (window.confirm('Bạn có chắc muốn xóa thẻ ghi nhớ này không?')) {
+                    onDeleteFlashcard(currentCard.id);
+                  }
+                }}
                 aria-label="Xóa thẻ này"
                 className="rounded-lg p-1.5 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-rose-med)]"
               >
@@ -433,34 +453,43 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                     aria-pressed={isFlipped}
                     className="block w-full text-left focus-visible:outline-2 focus-visible:outline-[var(--color-rose-med)] rounded-xl"
                   >
-                    <motion.div
+                    <motion.span
                       animate={{ rotateY: isFlipped ? 180 : 0 }}
                       transition={SPRING_GENTLE}
                       className="preserve-3d relative grid min-h-[220px] w-full"
                     >
                       {/* Front Face */}
-                      <div className="backface-hidden col-start-1 row-start-1 flex flex-col items-center justify-center rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)] px-6 py-8 text-center transition-colors hover:border-[var(--color-rose-med)]/35">
-                        <p className="text-xs font-semibold text-[var(--color-rose-med)]">
+                      <span
+                        aria-hidden={isFlipped}
+                        style={{ transform: 'rotateY(0deg) translateZ(1px)' }}
+                        className={`backface-hidden col-start-1 row-start-1 flex flex-col items-center justify-center rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)] px-6 py-8 text-center transition-colors hover:border-[var(--color-rose-med)]/35 ${
+                          isFlipped ? 'pointer-events-none' : ''
+                        }`}
+                      >
+                        <span className="block text-xs font-semibold text-[var(--color-rose-med)]">
                           Câu hỏi / Khái niệm (Bấm để lật thẻ)
-                        </p>
-                        <p className="mt-3 max-w-xl w-full break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
+                        </span>
+                        <span className="mt-3 block max-w-xl w-full whitespace-pre-line break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
                           <MathText text={currentCard.front} />
-                        </p>
-                      </div>
+                        </span>
+                      </span>
 
                       {/* Back Face */}
-                      <div
-                        style={{ transform: 'rotateY(180deg)' }}
-                        className="backface-hidden col-start-1 row-start-1 flex flex-col items-center justify-center rounded-xl border border-[var(--color-sage-med)]/30 bg-[var(--color-sage-tint)] px-6 py-8 text-center"
+                      <span
+                        aria-hidden={!isFlipped}
+                        style={{ transform: 'rotateY(180deg) translateZ(1px)' }}
+                        className={`backface-hidden col-start-1 row-start-1 flex flex-col items-center justify-center rounded-xl border border-[var(--color-sage-med)]/30 bg-[var(--color-sage-tint)] px-6 py-8 text-center ${
+                          !isFlipped ? 'pointer-events-none' : ''
+                        }`}
                       >
-                        <p className="text-xs font-semibold text-[var(--color-sage-med)]">
+                        <span className="block text-xs font-semibold text-[var(--color-sage-med)]">
                           Đáp án &amp; Mẹo ghi nhớ
-                        </p>
-                        <p className="mt-3 max-w-xl w-full whitespace-pre-line break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
+                        </span>
+                        <span className="mt-3 block max-w-xl w-full whitespace-pre-line break-words text-lg font-medium leading-relaxed text-[var(--color-ink)]">
                           <MathText text={currentCard.back} />
-                        </p>
-                      </div>
-                    </motion.div>
+                        </span>
+                      </span>
+                    </motion.span>
                   </button>
                 </motion.div>
               </AnimatePresence>
@@ -473,7 +502,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                   disabled={safeIndex === 0}
                   onClick={() => {
                     setSlideDir(-1);
-                    setCurrentIndex((i) => Math.max(0, i - 1));
+                    setCurrentIndex(Math.max(0, safeIndex - 1));
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3.5 py-2 text-xs font-semibold text-[var(--color-ink)] disabled:opacity-40 whitespace-nowrap"
                 >
@@ -485,7 +514,7 @@ export const FlashcardStudio: React.FC<FlashcardStudioProps> = ({
                   disabled={safeIndex >= filteredCards.length - 1}
                   onClick={() => {
                     setSlideDir(1);
-                    setCurrentIndex((i) => Math.min(filteredCards.length - 1, i + 1));
+                    setCurrentIndex(Math.min(filteredCards.length - 1, safeIndex + 1));
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-3.5 py-2 text-xs font-semibold text-[var(--color-ink)] disabled:opacity-40 whitespace-nowrap"
                 >

@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { ChillMiniPlayer } from './components/ChillMiniPlayer';
-import { EASE_SMOOTH } from './components/MotionPrimitives';
+import { EASE_SMOOTH, ScrollProgressBar } from './components/MotionPrimitives';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { TopNav, type ActiveTab } from './components/TopNav';
@@ -138,6 +138,42 @@ function loadInitialBackupMeta(
   return { trackingStartedAt: new Date().toISOString() };
 }
 
+function buildFlashcardFromQuestion(
+  q: QuizQuestion,
+  extra?: { note?: string; explanationOverride?: string }
+): { front: string; back: string } {
+  let front = q.prompt.trim();
+  let back = '';
+
+  if (q.type === 'mcq') {
+    const rightOpt = q.options?.find((o) => o.label === q.correctOption);
+    back = q.correctOption
+      ? `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`
+      : 'Đáp án: Chưa cập nhật';
+  } else if (q.type === 'true_false') {
+    if (q.subItems && q.subItems.length > 0) {
+      const statements = q.subItems
+        .map((s) => `${s.label}) ${s.text}`)
+        .join('\n');
+      front = `${front}\n${statements}`;
+      back = q.subItems
+        .map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'} — ${s.text}`)
+        .join('\n');
+    } else {
+      back = 'Đáp án: Chưa cập nhật';
+    }
+  } else {
+    back = `Đáp số: ${q.correctAnswerText || 'Chưa cập nhật'}`;
+  }
+
+  const note = extra?.note?.trim();
+  const explain = (extra?.explanationOverride ?? q.explanation ?? '').trim();
+  if (note) back += `\nMẹo: ${note}`;
+  else if (explain) back += `\n${explain}`;
+
+  return { front, back };
+}
+
 const SESSION_TAB_KEY = 'tramony_active_tab_session_v1';
 const SESSION_CLINIC_PACK_KEY = 'tramony_active_clinic_pack_v1';
 
@@ -242,12 +278,25 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
   const storageFullWarnedRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
       setToastMsg((curr) => (curr === msg ? null : curr));
+      toastTimerRef.current = null;
     }, 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   const persistWithQuotaCheck = useCallback(
@@ -278,18 +327,29 @@ export default function App() {
     }
   }, [activeQuiz]);
 
-  // Lifted Shift Timer state so switching tabs keeps timer & Góc chill in sync
+  // Lifted Shift Timer state (wall-clock driven so background tabs & locked iPhone screens stay accurate)
   const [shiftMinutes, setShiftMinutes] = useState(45);
   const [shiftSecondsLeft, setShiftSecondsLeft] = useState(45 * 60);
   const [isShiftRunning, setIsShiftRunning] = useState(false);
   const [shiftBanner, setShiftBanner] = useState<string | null>(null);
+  const shiftSecondsLeftRef = useRef(shiftSecondsLeft);
+  shiftSecondsLeftRef.current = shiftSecondsLeft;
 
   useEffect(() => {
     if (!isShiftRunning) return;
-    const timer = window.setInterval(() => {
-      setShiftSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
+    const endAtMs = Date.now() + shiftSecondsLeftRef.current * 1000;
+    const syncShiftClock = () => {
+      setShiftSecondsLeft(Math.max(0, Math.ceil((endAtMs - Date.now()) / 1000)));
+    };
+    const timer = window.setInterval(syncShiftClock, 1000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') syncShiftClock();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [isShiftRunning]);
 
   useEffect(() => {
@@ -404,7 +464,7 @@ export default function App() {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#1a1412' : '#fcf9f6');
+      metaTheme.setAttribute('content', theme === 'dark' ? '#181311' : '#fcf9f6');
     }
   }, [theme, persistWithQuotaCheck]);
 
@@ -551,9 +611,14 @@ export default function App() {
     userAnswerSummary: string;
     diagnosis: MistakeDiagnosis;
     note: string;
+    preserveProgress?: boolean;
   }) => {
     setMistakes((prev) => upsertMistakeCase(prev, params));
-    showToast('Đã lưu câu hỏi vào Bệnh án lỗi sai.');
+    showToast(
+      params.preserveProgress
+        ? 'Đã cập nhật chẩn đoán & ghi chú trong Bệnh án.'
+        : 'Đã lưu câu hỏi vào Bệnh án lỗi sai.'
+    );
   };
 
   const handleRemoveFromClinic = (question: QuizQuestion) => {
@@ -698,6 +763,7 @@ export default function App() {
           headers: buildAiRequestHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             prompt: question.prompt,
+            passage: question.passage,
             correctAnswerSummary,
             subject: question.subject,
             optionsContext: buildOptionsContext(question),
@@ -721,7 +787,8 @@ export default function App() {
         explanation = data.explanation;
         setCachedAiExplanation(question, correctAnswerSummary, explanation);
       }
-      // Cache explanation on matching saved quizzes, activeQuiz, and mistake cases
+      // Cache explanation on matching saved quizzes, activeQuiz, mistake cases, and flagged questions
+      const targetPromptKey = normalizePromptKey(question);
       setActiveQuiz((prev) =>
         prev
           ? {
@@ -742,9 +809,16 @@ export default function App() {
       );
       setMistakes((prev) =>
         prev.map((m) =>
-          m.question.id === question.id
+          m.question.id === question.id || normalizePromptKey(m.question) === targetPromptKey
             ? { ...m, question: { ...m.question, explanation } }
             : m
+        )
+      );
+      setFlaggedQuestions((prev) =>
+        prev.map((f) =>
+          f.question.id === question.id || normalizePromptKey(f.question) === targetPromptKey
+            ? { ...f, question: { ...f.question, explanation } }
+            : f
         )
       );
       return explanation;
@@ -841,29 +915,17 @@ export default function App() {
     const newCards: FlashcardItem[] = [];
 
     pack.questions.forEach((q, idx) => {
-      const frontKey = q.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
-      if (existingFronts.has(frontKey)) return;
+      const { front, back } = buildFlashcardFromQuestion(q);
+      const frontKey = front.trim().toLowerCase().replace(/\s+/g, ' ');
+      const promptKey = q.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (existingFronts.has(frontKey) || existingFronts.has(promptKey)) return;
       existingFronts.add(frontKey);
+      existingFronts.add(promptKey);
 
-      let back = '';
-      if (q.type === 'mcq') {
-        const rightOpt = q.options?.find((o) => o.label === q.correctOption);
-        back = q.correctOption
-          ? `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`
-          : 'Đáp án: Chưa cập nhật';
-      } else if (q.type === 'true_false') {
-        back =
-          q.subItems
-            ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
-            .join(' · ') ?? '';
-      } else {
-        back = `Đáp số: ${q.correctAnswerText || 'Chưa cập nhật'}`;
-      }
-      if (q.explanation) back += ` — ${q.explanation}`;
       newCards.push({
         id: `fc-${baseTs}-${idx}`,
         subject: q.subject,
-        front: q.prompt,
+        front,
         back,
         mastered: false,
         createdAt: nowIso,
@@ -880,42 +942,31 @@ export default function App() {
 
   const handleCreateSingleFlashcard = useCallback(
     (question: QuizQuestion, explanationText?: string) => {
-      const frontKey = question.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
-      const alreadyExists = flashcards.some(
-        (c) => c.front.trim().toLowerCase().replace(/\s+/g, ' ') === frontKey
-      );
+      const { front, back } = buildFlashcardFromQuestion(question, {
+        explanationOverride: explanationText,
+      });
+      const frontKey = front.trim().toLowerCase().replace(/\s+/g, ' ');
+      const promptKey = question.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+      const alreadyExists = flashcards.some((c) => {
+        const key = c.front.trim().toLowerCase().replace(/\s+/g, ' ');
+        return key === frontKey || key === promptKey;
+      });
       if (alreadyExists) {
         showToast('Câu hỏi này đã có trong Thẻ ghi nhớ rồi.');
         return;
       }
 
-      let back = '';
-      if (question.type === 'mcq') {
-        const rightOpt = question.options?.find((o) => o.label === question.correctOption);
-        back = question.correctOption
-          ? `Đáp án ${question.correctOption}: ${rightOpt?.text ?? ''}`
-          : 'Đáp án: Chưa cập nhật';
-      } else if (question.type === 'true_false') {
-        back =
-          question.subItems
-            ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
-            .join(' · ') ?? '';
-      } else {
-        back = `Đáp số: ${question.correctAnswerText || 'Chưa cập nhật'}`;
-      }
-      const explain = (explanationText ?? question.explanation ?? '').trim();
-      if (explain) back += `\n${explain}`;
-
       setFlashcards((prev) => {
-        const exists = prev.some(
-          (c) => c.front.trim().toLowerCase().replace(/\s+/g, ' ') === frontKey
-        );
+        const exists = prev.some((c) => {
+          const key = c.front.trim().toLowerCase().replace(/\s+/g, ' ');
+          return key === frontKey || key === promptKey;
+        });
         if (exists) return prev;
         return [
           {
             id: `fc-q-${Date.now()}`,
             subject: question.subject,
-            front: question.prompt,
+            front,
             back,
             mastered: false,
             createdAt: new Date().toISOString(),
@@ -949,31 +1000,17 @@ export default function App() {
 
     cases.forEach((item, idx) => {
       const q = item.question;
-      const frontKey = q.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
-      if (existingFronts.has(frontKey)) return;
+      const { front, back } = buildFlashcardFromQuestion(q, { note: item.note });
+      const frontKey = front.trim().toLowerCase().replace(/\s+/g, ' ');
+      const promptKey = q.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (existingFronts.has(frontKey) || existingFronts.has(promptKey)) return;
       existingFronts.add(frontKey);
-
-      let back = '';
-      if (q.type === 'mcq') {
-        const rightOpt = q.options?.find((o) => o.label === q.correctOption);
-        back = q.correctOption
-          ? `Đáp án ${q.correctOption}: ${rightOpt?.text ?? ''}`
-          : 'Đáp án: Chưa cập nhật';
-      } else if (q.type === 'true_false') {
-        back =
-          q.subItems
-            ?.map((s) => `${s.label}) ${s.isTrue ? 'Đúng' : 'Sai'}`)
-            .join(' · ') ?? '';
-      } else {
-        back = `Đáp số: ${q.correctAnswerText || 'Chưa cập nhật'}`;
-      }
-      if (item.note) back += ` · Mẹo: ${item.note}`;
-      else if (q.explanation) back += ` — ${q.explanation}`;
+      existingFronts.add(promptKey);
 
       newCards.push({
         id: `fc-clinic-${baseTs}-${idx}`,
         subject: q.subject,
-        front: q.prompt,
+        front,
         back,
         mastered: false,
         createdAt: nowIso,
@@ -1042,8 +1079,9 @@ export default function App() {
       }
       if (Array.isArray(parsed.quizzes)) {
         setQuizzes(parsed.quizzes);
-        if (activeQuiz && !parsed.quizzes.some((q) => q.id === activeQuiz.id)) {
-          setActiveQuiz(null);
+        if (activeQuiz) {
+          const matched = parsed.quizzes.find((q) => q.id === activeQuiz.id) ?? null;
+          setActiveQuiz(matched);
         }
       }
       setActiveQuizResult(null);
@@ -1075,6 +1113,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
     <div className="min-h-dvh bg-[var(--color-canvas)] text-[var(--color-ink)]">
+      <ScrollProgressBar />
       <TopNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -1098,11 +1137,36 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if ('serviceWorker' in navigator) {
+                    let reloaded = false;
+                    const reloadOnce = () => {
+                      if (reloaded) return;
+                      reloaded = true;
+                      window.location.reload();
+                    };
+                    navigator.serviceWorker.addEventListener('controllerchange', reloadOnce, {
+                      once: true,
+                    });
+                    const fallbackTimer = window.setTimeout(reloadOnce, 2500);
                     void navigator.serviceWorker
                       .getRegistration()
-                      .then((reg) => reg?.update())
-                      .catch(() => {})
-                      .finally(() => window.location.reload());
+                      .then(async (reg) => {
+                        if (!reg) {
+                          window.clearTimeout(fallbackTimer);
+                          reloadOnce();
+                          return;
+                        }
+                        await reg.update().catch(() => {});
+                        if (reg.waiting) {
+                          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                        } else if (!reg.installing) {
+                          window.clearTimeout(fallbackTimer);
+                          reloadOnce();
+                        }
+                      })
+                      .catch(() => {
+                        window.clearTimeout(fallbackTimer);
+                        reloadOnce();
+                      });
                   } else {
                     window.location.reload();
                   }
@@ -1142,7 +1206,7 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      <main className="mx-auto max-w-[1200px] px-4 pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:px-6">
+      <main className="mx-auto max-w-[1200px] px-4 pt-8 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6">
         <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={activeTab}

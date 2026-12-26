@@ -20,7 +20,9 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Volume1,
   Volume2,
+  VolumeX,
   X,
   Youtube,
 } from 'lucide-react';
@@ -34,6 +36,8 @@ import { RainAudioEngine } from '../utils/rainAudio';
 import { computeTrackSlideDirection } from '../utils/quizSession';
 import {
   findNextPlayableTrack,
+  findNextUntriedIndex,
+  resolveSpotifyActiveTrack,
   resolveYouTubeTrackStep,
   upsertYouTubeQueueTrack,
   type YouTubeTrackItem,
@@ -253,6 +257,7 @@ function loadChillState(): PersistedChillState {
 interface YTPlayerInstance {
   playVideo(): void;
   pauseVideo(): void;
+  mute?: () => void;
   unMute?: () => void;
   previousVideo?: () => void;
   nextVideo?: () => void;
@@ -337,9 +342,6 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [isResolvingSpotify, setIsResolvingSpotify] = useState(false);
-  const [linkTab, setLinkTab] = useState<'youtube' | 'spotify'>(() =>
-    state.channelId === 'spotify' ? 'spotify' : 'youtube'
-  );
 
   const [ytDraft, setYtDraft] = useState(
     () => state.customYouTubeUrls[state.channelId] ?? ''
@@ -362,12 +364,15 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   }, []);
 
   const isIOS = useMemo(() => isIOSDevice(), []);
+  const asideRef = useRef<HTMLElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rainRef = useRef<RainAudioEngine | null>(null);
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const ytReadyRef = useRef(false);
   const ytPlayerIdRef = useRef<string | null>(null);
+  const ytMountTokenRef = useRef(0);
+  const audioPlayReqIdRef = useRef(0);
   const pendingPlayRef = useRef<{
     type: 'video' | 'playlist';
     id: string;
@@ -376,14 +381,24 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   const wantPlayRef = useRef(false);
   const fallbackVideoIdsRef = useRef<string[]>([]);
   const failedYtIdsRef = useRef<Set<string>>(new Set());
+  const failedSpotifyTrackIdxsRef = useRef<Set<number>>(new Set());
   const autoFetchedChannelsRef = useRef<Set<string>>(new Set());
   const channelFetchReqRef = useRef<Record<string, number>>({});
   const onVideoEndedRef = useRef<() => void>(() => {});
   const onYouTubeErrorRef = useRef<() => void>(() => {});
   const playTrackRequestIdRef = useRef(0);
+  const spotifyApplyReqIdRef = useRef(0);
   const prevShiftRunningRef = useRef(shiftRunning);
   const userInteractedRef = useRef(false);
   const userManuallyPausedRef = useRef(false);
+  const volumeRef = useRef(state.volume);
+  volumeRef.current = state.volume;
+  const lastNonZeroVolumeRef = useRef(state.volume > 0 ? state.volume : 60);
+  if (state.volume > 0) {
+    lastNonZeroVolumeRef.current = state.volume;
+  }
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
 
   const currentChannel: ChillChannelConfig = useMemo(
     () => CHILL_CHANNELS.find((c) => c.id === state.channelId) ?? CHILL_CHANNELS[0],
@@ -400,11 +415,12 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   }, [currentChannel.spotifyUrl, state.customSpotifyUrl]);
 
   const spotifyTracks = state.spotifyResolved?.tracks ?? [];
-  const spotifyTrackIdx = Math.max(
-    0,
-    Math.min(state.spotifyResolved?.currentTrackIndex ?? 0, Math.max(0, spotifyTracks.length - 1))
+  const spotifyActive = useMemo(
+    () => resolveSpotifyActiveTrack(state.spotifyResolved),
+    [state.spotifyResolved]
   );
-  const activeSpotifyTrack = spotifyTracks[spotifyTrackIdx] ?? null;
+  const spotifyTrackIdx = spotifyActive.trackIndex;
+  const activeSpotifyTrack = spotifyActive.track;
 
   const channelCustomYouTubeUrl =
     currentChannel.kind === 'youtube'
@@ -414,8 +430,15 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   const currentYouTubeQueue = useMemo(() => {
     if (currentChannel.kind !== 'youtube') return [];
     const saved = state.youtubeChannelQueues[currentChannel.id] ?? [];
-    return saved.length > 0 ? saved : state.youtubeHistory;
-  }, [currentChannel.id, currentChannel.kind, state.youtubeChannelQueues, state.youtubeHistory]);
+    if (saved.length > 0) return saved;
+    return currentChannel.defaultSearchQuery ? [] : state.youtubeHistory;
+  }, [
+    currentChannel.defaultSearchQuery,
+    currentChannel.id,
+    currentChannel.kind,
+    state.youtubeChannelQueues,
+    state.youtubeHistory,
+  ]);
 
   const currentYouTubeTrackIdx = Math.max(
     0,
@@ -429,11 +452,10 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
 
   const activeYouTubeMedia = useMemo(() => {
     if (currentChannel.kind === 'spotify') {
-      const videoId = activeSpotifyTrack?.youtubeVideoId || state.spotifyResolved?.youtubeVideoId;
-      if (videoId) {
+      if (spotifyActive.videoId) {
         return {
           type: 'video' as const,
-          id: videoId,
+          id: spotifyActive.videoId,
           startVideoId: undefined as string | undefined,
           isCustom: true,
         };
@@ -470,26 +492,33 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     }
     return null;
   }, [
-    activeSpotifyTrack?.youtubeVideoId,
     activeYouTubeQueueTrack,
     channelCustomYouTubeUrl,
     currentChannel,
-    state.spotifyResolved,
+    spotifyActive.videoId,
   ]);
 
   const useSpotifyEmbed =
     currentChannel.kind === 'spotify' &&
     Boolean(activeSpotifyMedia) &&
     !activeYouTubeMedia &&
-    spotifyTracks.length === 0;
+    spotifyTracks.length === 0 &&
+    !isResolvingSpotify;
 
+  // Keep YouTube mount slot alive across Spotify track switches so resolving track N never destroys YT.Player
   const showYouTubeFrame =
     currentChannel.kind === 'youtube' ||
-    (currentChannel.kind === 'spotify' && Boolean(activeYouTubeMedia));
+    (currentChannel.kind === 'spotify' &&
+      !useSpotifyEmbed &&
+      Boolean(activeSpotifyMedia || activeYouTubeMedia));
 
   // Spotify plays audio-only without showing any MV video box!
-  // Also hide the YouTube 200x200 visual box when a YouTube channel has no media loaded yet.
+  // Also hide the YouTube visual box when a YouTube channel has no media loaded yet.
   const hideYouTubeVideoBox = currentChannel.kind === 'spotify' || !activeYouTubeMedia;
+
+  const isBusyLoading =
+    (currentChannel.kind === 'spotify' && isResolvingSpotify) ||
+    (currentChannel.kind === 'youtube' && loadingYtChannelId === currentChannel.id);
 
   const viewMode: ChillViewMode = state.viewMode;
   const isPillMode = viewMode === 'pill';
@@ -505,18 +534,6 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     }
   }, [currentChannel.id, currentChannel.kind, state.customYouTubeUrls]);
 
-  // Clean up YouTube IFrame player instance on unmount
-  useEffect(() => {
-    return () => {
-      try {
-        ytPlayerRef.current?.destroy();
-      } catch {
-        // Ignore cleanup error
-      }
-      ytPlayerRef.current = null;
-    };
-  }, []);
-
   // Preload YouTube IFrame API eagerly when online
   useEffect(() => {
     if (typeof navigator === 'undefined' || navigator.onLine) {
@@ -524,16 +541,31 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     }
   }, []);
 
+  // Debounced localStorage persistence so dragging volume stays locked at 60fps
   useEffect(() => {
-    try {
-      window.localStorage.setItem(CHILL_STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore Safari private mode quota error
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(CHILL_STORAGE_KEY, JSON.stringify(latestStateRef.current));
+      } catch {
+        // Ignore Safari private mode quota error
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [state]);
 
+  // Flush latest state on tab close and clean up all media engines on unmount
   useEffect(() => {
+    const flushState = () => {
+      try {
+        window.localStorage.setItem(CHILL_STORAGE_KEY, JSON.stringify(latestStateRef.current));
+      } catch {
+        // Ignore
+      }
+    };
+    window.addEventListener('beforeunload', flushState);
     return () => {
+      window.removeEventListener('beforeunload', flushState);
+      flushState();
       audioRef.current?.pause();
       rainRef.current?.dispose();
       try {
@@ -541,6 +573,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       } catch {
         // Ignore
       }
+      ytPlayerRef.current = null;
     };
   }, []);
 
@@ -558,10 +591,13 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     async (url: string) => {
       const el = audioRef.current;
       if (!el) return;
+      const playReqId = ++audioPlayReqIdRef.current;
       setMediaError(null);
       setAutoplayBlocked(false);
       if (!isIOS) {
-        el.volume = Math.max(0, Math.min(1, state.volume / 100));
+        const vol = volumeRef.current;
+        el.volume = Math.max(0, Math.min(1, vol / 100));
+        el.muted = vol === 0;
       }
       if (el.getAttribute('src') !== url) {
         el.setAttribute('src', url);
@@ -569,17 +605,32 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       }
       try {
         await el.play();
+        if (
+          playReqId !== audioPlayReqIdRef.current ||
+          currentChannelKindRef.current !== 'audio'
+        ) {
+          el.pause();
+          return;
+        }
         setIsPlaying(true);
         setAutoplayBlocked(false);
-      } catch {
+      } catch (err) {
+        if (
+          playReqId !== audioPlayReqIdRef.current ||
+          currentChannelKindRef.current !== 'audio' ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          return;
+        }
         setIsPlaying(false);
         setAutoplayBlocked(true);
       }
     },
-    [isIOS, state.volume]
+    [isIOS]
   );
 
   const pauseYouTube = useCallback(() => {
+    ytMountTokenRef.current += 1;
     wantPlayRef.current = false;
     pendingPlayRef.current = null;
     if (ytPlayerRef.current) {
@@ -596,6 +647,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       media: { type: 'video' | 'playlist'; id: string; startVideoId?: string },
       autoStart = true
     ) => {
+      const mountToken = ++ytMountTokenRef.current;
       setMediaError(null);
       setAutoplayBlocked(false);
       wantPlayRef.current = autoStart;
@@ -603,6 +655,11 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       try {
         await loadYouTubeIframeApi();
       } catch (err) {
+        if (mountToken !== ytMountTokenRef.current) return;
+        const isYtActive =
+          currentChannelKindRef.current === 'youtube' ||
+          currentChannelKindRef.current === 'spotify';
+        if (!isYtActive) return;
         setIsPlaying(false);
         setMediaError(
           err instanceof Error
@@ -612,9 +669,20 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         return;
       }
 
+      // Abort if a newer mount/pause happened or user switched away while awaiting API load
+      const isYtActiveNow =
+        currentChannelKindRef.current === 'youtube' ||
+        currentChannelKindRef.current === 'spotify';
+      if (mountToken !== ytMountTokenRef.current || !isYtActiveNow) {
+        return;
+      }
+
+      const effectiveAutoStart =
+        autoStart && wantPlayRef.current && !userManuallyPausedRef.current;
+
       const w = window as YTWindow;
       if (!w.YT?.Player || !ytContainerRef.current) {
-        if (autoStart) pendingPlayRef.current = media;
+        if (effectiveAutoStart) pendingPlayRef.current = media;
         return;
       }
 
@@ -632,7 +700,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       if (canReuseExisting && ytPlayerRef.current) {
         try {
           if (ytPlayerIdRef.current !== mediaKey) {
-            if (autoStart) {
+            if (effectiveAutoStart) {
               if (media.type === 'playlist') {
                 ytPlayerRef.current.loadPlaylist({ list: media.id, listType: 'playlist' });
               } else {
@@ -645,9 +713,18 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
             }
             ytPlayerIdRef.current = mediaKey;
           }
-          if (!isIOS) ytPlayerRef.current.setVolume(state.volume);
-          if (autoStart) {
-            ytPlayerRef.current.unMute?.();
+          if (!isIOS) {
+            const vol = volumeRef.current;
+            if (vol === 0) {
+              ytPlayerRef.current.mute?.();
+              ytPlayerRef.current.setVolume(0);
+            } else {
+              ytPlayerRef.current.unMute?.();
+              ytPlayerRef.current.setVolume(vol);
+            }
+          }
+          if (effectiveAutoStart) {
+            if (volumeRef.current > 0) ytPlayerRef.current.unMute?.();
             ytPlayerRef.current.playVideo();
             setIsPlaying(true);
           } else {
@@ -676,7 +753,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       // Single videos never use native loop (it would stop ENDED events and trap playlists
       // on track 1); repeat / auto-advance is handled in onVideoEndedRef using fresh render values.
       const playerVars: Record<string, string | number> = {
-        autoplay: autoStart ? 1 : 0,
+        autoplay: effectiveAutoStart ? 1 : 0,
         playsinline: 1,
         rel: 0,
         modestbranding: 1,
@@ -701,7 +778,16 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
           onReady: () => {
             ytReadyRef.current = true;
             try {
-              if (!isIOS) ytPlayerRef.current?.setVolume(state.volume);
+              const vol = volumeRef.current;
+              if (!isIOS) {
+                if (vol === 0) {
+                  ytPlayerRef.current?.mute?.();
+                  ytPlayerRef.current?.setVolume(0);
+                } else {
+                  ytPlayerRef.current?.unMute?.();
+                  ytPlayerRef.current?.setVolume(vol);
+                }
+              }
               const readyTitle = ytPlayerRef.current?.getVideoData?.()?.title?.trim();
               if (readyTitle) setLiveYtTitle(readyTitle);
             } catch {
@@ -713,7 +799,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
             if (shouldPlay) {
               pendingPlayRef.current = null;
               try {
-                ytPlayerRef.current?.unMute?.();
+                if (volumeRef.current > 0) ytPlayerRef.current?.unMute?.();
                 ytPlayerRef.current?.playVideo();
                 setIsPlaying(true);
               } catch {
@@ -751,8 +837,24 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
               setIsPlaying(true);
               setAutoplayBlocked(false);
               try {
-                const vTitle = ytPlayerRef.current?.getVideoData?.()?.title?.trim();
-                if (vTitle) setLiveYtTitle(vTitle);
+                const vData = ytPlayerRef.current?.getVideoData?.();
+                const vTitle = vData?.title?.trim();
+                const vId = vData?.video_id?.trim();
+                if (vTitle) {
+                  setLiveYtTitle(vTitle);
+                  if (vId && currentChannelKindRef.current === 'youtube') {
+                    setState((prev) => {
+                      const idx = prev.youtubeHistory.findIndex(
+                        (h) => h.videoId === vId && h.title === 'Video YouTube riêng'
+                      );
+                      if (idx < 0) return prev;
+                      const nextHist = prev.youtubeHistory.map((h, i) =>
+                        i === idx ? { ...h, title: vTitle } : h
+                      );
+                      return { ...prev, youtubeHistory: nextHist };
+                    });
+                  }
+                }
               } catch {
                 // Ignore
               }
@@ -763,8 +865,24 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
             } else if (ps.CUED !== undefined && e.data === ps.CUED) {
               if (!isYouTubeChannelActive) return;
               try {
-                const vTitle = ytPlayerRef.current?.getVideoData?.()?.title?.trim();
-                if (vTitle) setLiveYtTitle(vTitle);
+                const vData = ytPlayerRef.current?.getVideoData?.();
+                const vTitle = vData?.title?.trim();
+                const vId = vData?.video_id?.trim();
+                if (vTitle) {
+                  setLiveYtTitle(vTitle);
+                  if (vId && currentChannelKindRef.current === 'youtube') {
+                    setState((prev) => {
+                      const idx = prev.youtubeHistory.findIndex(
+                        (h) => h.videoId === vId && h.title === 'Video YouTube riêng'
+                      );
+                      if (idx < 0) return prev;
+                      const nextHist = prev.youtubeHistory.map((h, i) =>
+                        i === idx ? { ...h, title: vTitle } : h
+                      );
+                      return { ...prev, youtubeHistory: nextHist };
+                    });
+                  }
+                }
               } catch {
                 // Ignore
               }
@@ -780,7 +898,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         },
       });
     },
-    [isIOS, state.volume]
+    [isIOS]
   );
 
   // Pre-mount YouTube player whenever showYouTubeFrame is active (single persistent container!)
@@ -827,8 +945,18 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         ytPlayerIdRef.current === mediaKey
       ) {
         try {
-          ytPlayerRef.current.unMute?.();
-          if (!isIOS) ytPlayerRef.current.setVolume(state.volume);
+          const vol = volumeRef.current;
+          if (!isIOS) {
+            if (vol === 0) {
+              ytPlayerRef.current.mute?.();
+              ytPlayerRef.current.setVolume(0);
+            } else {
+              ytPlayerRef.current.unMute?.();
+              ytPlayerRef.current.setVolume(vol);
+            }
+          } else if (vol > 0) {
+            ytPlayerRef.current.unMute?.();
+          }
           ytPlayerRef.current.playVideo();
           setIsPlaying(true);
           setAutoplayBlocked(false);
@@ -839,8 +967,24 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       }
       void mountAndPlayYouTube(media, true);
     },
-    [isIOS, mountAndPlayYouTube, state.volume]
+    [isIOS, mountAndPlayYouTube]
   );
+
+  // Clean up detached YT.Player cleanly whenever YouTube frame unmounts (switching to audio/rain)
+  useEffect(() => {
+    if (showYouTubeFrame) return;
+    ytMountTokenRef.current += 1;
+    if (ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.destroy();
+      } catch {
+        // Ignore
+      }
+      ytPlayerRef.current = null;
+    }
+    ytReadyRef.current = false;
+    ytPlayerIdRef.current = null;
+  }, [showYouTubeFrame]);
 
   // Flush pending playback once ytContainerRef is mounted
   useEffect(() => {
@@ -860,7 +1004,6 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       if (channel.kind !== 'youtube' || !channel.defaultSearchQuery) return;
       const reqId = (channelFetchReqRef.current[channel.id] ?? 0) + 1;
       channelFetchReqRef.current[channel.id] = reqId;
-      autoFetchedChannelsRef.current.add(channel.id);
       setLoadingYtChannelId(channel.id);
       setMediaError(null);
 
@@ -874,20 +1017,28 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
           }),
         });
         if (channelFetchReqRef.current[channel.id] !== reqId) return;
+        const stillViewingChannel =
+          latestStateRef.current.channelId === channel.id &&
+          currentChannelKindRef.current === 'youtube';
         if (!res.ok) {
-          setMediaError(
-            `Không tải được danh sách cho kênh "${channel.label}". Bạn có thể bấm làm mới hoặc dán link YouTube bên dưới.`
-          );
+          if (stillViewingChannel) {
+            setMediaError(
+              `Không tải được danh sách cho kênh "${channel.label}". Bạn có thể bấm làm mới hoặc dán link YouTube bên dưới.`
+            );
+          }
           return;
         }
         const data = (await res.json()) as { results?: YouTubeHistoryItem[] };
         const results = sanitizeYouTubeTrackList(data.results, 12);
         if (results.length === 0) {
-          setMediaError(
-            `Chưa tìm thấy bài hát cho kênh "${channel.label}". Bạn có thể tìm hoặc dán link YouTube bên dưới.`
-          );
+          if (stillViewingChannel) {
+            setMediaError(
+              `Chưa tìm thấy bài hát cho kênh "${channel.label}". Bạn có thể tìm hoặc dán link YouTube bên dưới.`
+            );
+          }
           return;
         }
+        autoFetchedChannelsRef.current.add(channel.id);
         failedYtIdsRef.current.clear();
         setState((prev) => {
           const nextCustomUrls = { ...prev.customYouTubeUrls };
@@ -907,14 +1058,19 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
             },
           };
         });
+        if (!stillViewingChannel) return;
         setLiveYtTitle(results[0].title);
         if (opts?.autoPlay && !userManuallyPausedRef.current) {
+          fallbackVideoIdsRef.current = [];
           pauseAudio();
           stopRain();
           ensureAndPlayYouTube({ type: 'video', id: results[0].videoId });
         }
       } catch {
-        if (channelFetchReqRef.current[channel.id] === reqId) {
+        if (
+          channelFetchReqRef.current[channel.id] === reqId &&
+          latestStateRef.current.channelId === channel.id
+        ) {
           setMediaError(
             `Không kết nối được để tải danh sách "${channel.label}". Bạn có thể chuyển sang kênh Mưa (Offline).`
           );
@@ -950,6 +1106,10 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     state.youtubeChannelQueues,
   ]);
 
+  const playSpotifyTrackAtRef = useRef<
+    (index: number, explicitDir?: 1 | -1, overrideResolved?: SpotifyResolvedInfo) => Promise<void>
+  >(async () => {});
+
   const startCurrentChannel = useCallback(async () => {
     userManuallyPausedRef.current = false;
     setManuallyStopped(false);
@@ -970,11 +1130,15 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       pauseYouTube();
       if (!rainRef.current) rainRef.current = new RainAudioEngine();
       try {
-        await rainRef.current.start(state.volume);
-        setIsPlaying(true);
+        await rainRef.current.start(volumeRef.current);
+        if (currentChannelKindRef.current === 'rain') {
+          setIsPlaying(true);
+        }
       } catch {
-        setIsPlaying(false);
-        setAutoplayBlocked(true);
+        if (currentChannelKindRef.current === 'rain') {
+          setIsPlaying(false);
+          setAutoplayBlocked(true);
+        }
       }
       return;
     }
@@ -982,6 +1146,10 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     pauseAudio();
     stopRain();
     if (!activeYouTubeMedia) {
+      if (currentChannel.kind === 'spotify' && spotifyTracks.length > 0) {
+        void playSpotifyTrackAtRef.current(spotifyTrackIdx);
+        return;
+      }
       if (currentChannel.kind === 'youtube' && currentChannel.defaultSearchQuery) {
         wantPlayRef.current = true;
         void fetchYouTubeChannelQueue(currentChannel, { autoPlay: true });
@@ -1009,8 +1177,9 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     fetchYouTubeChannelQueue,
     pauseAudio,
     pauseYouTube,
+    spotifyTrackIdx,
+    spotifyTracks.length,
     startAudio,
-    state.volume,
     stopRain,
   ]);
 
@@ -1020,6 +1189,9 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       if (manual) {
         userManuallyPausedRef.current = true;
         setManuallyStopped(true);
+        playTrackRequestIdRef.current += 1;
+        spotifyApplyReqIdRef.current += 1;
+        setIsResolvingSpotify(false);
       }
       pendingPlayRef.current = null;
       pauseAudio();
@@ -1031,11 +1203,25 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     [pauseAudio, pauseYouTube, stopRain]
   );
 
-  // Auto-start default track (Xương Rồng) synchronously on first user gesture anywhere on page
+  // Auto-start active channel on first user gesture outside the player & text inputs
   useEffect(() => {
     if (!state.autoPlayOnOpen || userInteractedRef.current) return;
-    const handleFirstTap = () => {
+    const handleFirstTap = (e: Event) => {
       if (userInteractedRef.current) return;
+      const target = e.target as HTMLElement | null;
+      // Ignore taps inside the player itself so Pill Play onClick never double-toggles (start -> immediate stop)
+      if (target && asideRef.current?.contains(target)) {
+        userInteractedRef.current = true;
+        window.removeEventListener('pointerdown', handleFirstTap);
+        window.removeEventListener('keydown', handleFirstTap);
+        return;
+      }
+      if (e.type === 'keydown' && target) {
+        const tag = target.tagName?.toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
+      }
       userInteractedRef.current = true;
       window.removeEventListener('pointerdown', handleFirstTap);
       window.removeEventListener('keydown', handleFirstTap);
@@ -1043,12 +1229,30 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       if (!userManuallyPausedRef.current && !isPlaying) {
         if (currentChannel.kind === 'audio' && currentChannel.audioUrl) {
           void startAudio(currentChannel.audioUrl);
+        } else if (currentChannel.kind === 'rain') {
+          if (!rainRef.current) rainRef.current = new RainAudioEngine();
+          void rainRef.current
+            .start(volumeRef.current)
+            .then(() => {
+              if (currentChannelKindRef.current === 'rain') setIsPlaying(true);
+            })
+            .catch(() => {
+              if (currentChannelKindRef.current === 'rain') {
+                setIsPlaying(false);
+                setAutoplayBlocked(true);
+              }
+            });
         } else if (activeYouTubeMedia) {
           ensureAndPlayYouTube({
             type: activeYouTubeMedia.type,
             id: activeYouTubeMedia.id,
             startVideoId: activeYouTubeMedia.startVideoId,
           });
+        } else if (currentChannel.kind === 'youtube' && currentChannel.defaultSearchQuery) {
+          wantPlayRef.current = true;
+          void fetchYouTubeChannelQueue(currentChannel, { autoPlay: true });
+        } else if (currentChannel.kind === 'spotify' && spotifyTracks.length > 0) {
+          void playSpotifyTrackAtRef.current(spotifyTrackIdx);
         }
       }
     };
@@ -1060,10 +1264,12 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     };
   }, [
     activeYouTubeMedia,
-    currentChannel.audioUrl,
-    currentChannel.kind,
+    currentChannel,
     ensureAndPlayYouTube,
+    fetchYouTubeChannelQueue,
     isPlaying,
+    spotifyTrackIdx,
+    spotifyTracks.length,
     startAudio,
     state.autoPlayOnOpen,
   ]);
@@ -1081,22 +1287,39 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     }
   }, [shiftRunning, startCurrentChannel, state.syncWithShift, stopAllPlayback]);
 
-  // Update volume live
+  // Update volume live without ever re-mounting or switching active playback
   useEffect(() => {
     if (currentChannel.kind === 'audio') {
       if (!isIOS && audioRef.current) {
         audioRef.current.volume = Math.max(0, Math.min(1, state.volume / 100));
+        audioRef.current.muted = state.volume === 0;
       }
     } else if (currentChannel.kind === 'rain') {
       rainRef.current?.setVolume(state.volume);
-    } else if (showYouTubeFrame && !isIOS && ytReadyRef.current) {
+    } else if (showYouTubeFrame && !isIOS && ytReadyRef.current && ytPlayerRef.current) {
       try {
-        ytPlayerRef.current?.setVolume(state.volume);
+        if (state.volume === 0) {
+          ytPlayerRef.current.mute?.();
+          ytPlayerRef.current.setVolume(0);
+        } else {
+          ytPlayerRef.current.unMute?.();
+          ytPlayerRef.current.setVolume(state.volume);
+        }
       } catch {
         // Ignore
       }
     }
   }, [currentChannel.kind, isIOS, showYouTubeFrame, state.volume]);
+
+  const handleToggleMute = useCallback(() => {
+    setState((prev) => {
+      if (prev.volume > 0) {
+        lastNonZeroVolumeRef.current = prev.volume;
+        return { ...prev, volume: 0 };
+      }
+      return { ...prev, volume: Math.max(10, lastNonZeroVolumeRef.current || 60) };
+    });
+  }, []);
 
   const setViewMode = useCallback((nextMode: ChillViewMode) => {
     setState((prev) => ({
@@ -1136,13 +1359,20 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     setMediaError(null);
     setAutoplayBlocked(false);
     setManuallyStopped(false);
-    if (next.kind === 'spotify') setLinkTab('spotify');
-    else if (next.kind === 'youtube') setLinkTab('youtube');
 
+    // Cancel any in-flight async Spotify resolution and clear stale Spotify fallbacks when leaving Spotify
+    playTrackRequestIdRef.current += 1;
+    spotifyApplyReqIdRef.current += 1;
+    if (next.kind !== 'spotify') {
+      fallbackVideoIdsRef.current = [];
+    }
+    setIsResolvingSpotify(false);
+
+    const nextSpotifyActive = resolveSpotifyActiveTrack(state.spotifyResolved);
     currentChannelKindRef.current = next.kind;
     if (next.kind !== 'audio') pauseAudio();
     if (next.kind !== 'rain') stopRain();
-    if (next.kind !== 'youtube' && !(next.kind === 'spotify' && state.spotifyResolved?.youtubeVideoId)) {
+    if (next.kind !== 'youtube' && !(next.kind === 'spotify' && nextSpotifyActive.videoId)) {
       pauseYouTube();
     }
     setState((prev) => ({ ...prev, channelId }));
@@ -1160,11 +1390,17 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     if (next.kind === 'rain') {
       if (!rainRef.current) rainRef.current = new RainAudioEngine();
       void rainRef.current
-        .start(state.volume)
-        .then(() => setIsPlaying(true))
+        .start(volumeRef.current)
+        .then(() => {
+          if (currentChannelKindRef.current === 'rain') {
+            setIsPlaying(true);
+          }
+        })
         .catch(() => {
-          setIsPlaying(false);
-          setAutoplayBlocked(true);
+          if (currentChannelKindRef.current === 'rain') {
+            setIsPlaying(false);
+            setAutoplayBlocked(true);
+          }
         });
       return;
     }
@@ -1207,9 +1443,12 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       }
     }
     if (next.kind === 'spotify') {
-      const videoId = activeSpotifyTrack?.youtubeVideoId || state.spotifyResolved?.youtubeVideoId;
-      if (videoId) {
-        ensureAndPlayYouTube({ type: 'video', id: videoId });
+      if (nextSpotifyActive.videoId) {
+        ensureAndPlayYouTube({ type: 'video', id: nextSpotifyActive.videoId });
+        return;
+      }
+      if ((state.spotifyResolved?.tracks?.length ?? 0) > 0) {
+        void playSpotifyTrackAtRef.current(nextSpotifyActive.trackIndex);
         return;
       }
     }
@@ -1225,19 +1464,31 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   const selectSpotifyQueueItem = useCallback(
     (item: SpotifyResolvedInfo, explicitDir?: 1 | -1) => {
       if (explicitDir) triggerTrackSlide(explicitDir);
+      playTrackRequestIdRef.current += 1;
+      spotifyApplyReqIdRef.current += 1;
+      failedSpotifyTrackIdxsRef.current.clear();
+      setIsResolvingSpotify(false);
       setMediaError(null);
       setSpotifyDraft(item.shareUrl);
+      currentChannelKindRef.current = 'spotify';
+      userManuallyPausedRef.current = false;
+      wantPlayRef.current = true;
+      setManuallyStopped(false);
+
       setState((prev) => ({
         ...prev,
         channelId: 'spotify',
         customSpotifyUrl: item.shareUrl,
         spotifyResolved: item,
       }));
-      currentChannelKindRef.current = 'spotify';
       pauseAudio();
       stopRain();
-      if (item.youtubeVideoId) {
-        ensureAndPlayYouTube({ type: 'video', id: item.youtubeVideoId });
+
+      const resolvedActive = resolveSpotifyActiveTrack(item);
+      if (resolvedActive.videoId) {
+        ensureAndPlayYouTube({ type: 'video', id: resolvedActive.videoId });
+      } else if ((item.tracks?.length ?? 0) > 0) {
+        void playSpotifyTrackAtRef.current(resolvedActive.trackIndex, explicitDir, item);
       } else {
         pauseYouTube();
       }
@@ -1258,8 +1509,12 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   };
 
   const playSpotifyTrackAt = useCallback(
-    async (index: number, explicitDir?: 1 | -1) => {
-      const current = state.spotifyResolved;
+    async (
+      index: number,
+      explicitDir?: 1 | -1,
+      overrideResolved?: SpotifyResolvedInfo
+    ) => {
+      const current = overrideResolved ?? state.spotifyResolved;
       const tracks = current?.tracks ?? [];
       if (!current || tracks.length === 0) return;
       const safeIdx = ((index % tracks.length) + tracks.length) % tracks.length;
@@ -1274,17 +1529,36 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         })
       );
       const reqId = ++playTrackRequestIdRef.current;
+      spotifyApplyReqIdRef.current += 1;
+      currentChannelKindRef.current = 'spotify';
+      userManuallyPausedRef.current = false;
+      wantPlayRef.current = true;
+      setManuallyStopped(false);
       pauseAudio();
       stopRain();
       setMediaError(null);
-      setState((prev) => ({
-        ...prev,
-        spotifyResolved: prev.spotifyResolved
-          ? { ...prev.spotifyResolved, currentTrackIndex: safeIdx }
-          : prev.spotifyResolved,
-      }));
+
+      setState((prev) => {
+        const base = overrideResolved ?? prev.spotifyResolved;
+        if (!base) return { ...prev, channelId: 'spotify' };
+        const updatedResolved: SpotifyResolvedInfo = {
+          ...base,
+          currentTrackIndex: safeIdx,
+          youtubeVideoId: target.youtubeVideoId ?? base.youtubeVideoId,
+        };
+        return {
+          ...prev,
+          channelId: 'spotify',
+          customSpotifyUrl: updatedResolved.shareUrl,
+          spotifyResolved: updatedResolved,
+          spotifyQueue: prev.spotifyQueue.map((q) =>
+            q.shareUrl === updatedResolved.shareUrl ? updatedResolved : q
+          ),
+        };
+      });
 
       if (target.youtubeVideoId) {
+        setIsResolvingSpotify(false);
         ensureAndPlayYouTube({ type: 'video', id: target.youtubeVideoId });
         return;
       }
@@ -1298,42 +1572,70 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
             trackQuery: [target.title, target.artist].filter(Boolean).join(' '),
           }),
         });
-        if (reqId !== playTrackRequestIdRef.current) return;
+        if (
+          reqId !== playTrackRequestIdRef.current ||
+          currentChannelKindRef.current !== 'spotify'
+        ) {
+          return;
+        }
         if (res.ok) {
           const data = (await res.json()) as {
             youtubeVideoId?: string | null;
             youtubeVideoIds?: string[];
           };
-          if (reqId !== playTrackRequestIdRef.current) return;
+          if (
+            reqId !== playTrackRequestIdRef.current ||
+            currentChannelKindRef.current !== 'spotify'
+          ) {
+            return;
+          }
           if (Array.isArray(data.youtubeVideoIds)) {
             fallbackVideoIdsRef.current = data.youtubeVideoIds.slice(1);
           }
           if (data.youtubeVideoId) {
             const vid = data.youtubeVideoId;
             setState((prev) => {
-              if (!prev.spotifyResolved?.tracks) return prev;
-              const nextTracks = prev.spotifyResolved.tracks.map((t, i) =>
+              const base = prev.spotifyResolved;
+              if (!base?.tracks) return prev;
+              const nextTracks = base.tracks.map((t, i) =>
                 i === safeIdx ? { ...t, youtubeVideoId: vid } : t
               );
+              const updatedResolved: SpotifyResolvedInfo = {
+                ...base,
+                currentTrackIndex: safeIdx,
+                youtubeVideoId: vid,
+                tracks: nextTracks,
+              };
               return {
                 ...prev,
-                spotifyResolved: {
-                  ...prev.spotifyResolved,
-                  currentTrackIndex: safeIdx,
-                  youtubeVideoId: vid,
-                  tracks: nextTracks,
-                },
+                spotifyResolved: updatedResolved,
+                spotifyQueue: prev.spotifyQueue.map((q) =>
+                  q.shareUrl === updatedResolved.shareUrl ? updatedResolved : q
+                ),
               };
             });
             ensureAndPlayYouTube({ type: 'video', id: vid });
           } else {
+            failedSpotifyTrackIdxsRef.current.add(safeIdx);
+            const nextUntried = findNextUntriedIndex(
+              tracks.length,
+              safeIdx,
+              failedSpotifyTrackIdxsRef.current
+            );
+            if (nextUntried !== null) {
+              void playSpotifyTrackAtRef.current(nextUntried, 1, current);
+              return;
+            }
             setMediaError('Không tìm thấy bản phát phù hợp cho bài này trên YouTube.');
           }
         } else {
           setMediaError('Máy chủ tìm nhạc đang bận. Vui lòng thử lại sau ít giây.');
         }
       } catch {
-        if (reqId === playTrackRequestIdRef.current) {
+        if (
+          reqId === playTrackRequestIdRef.current &&
+          currentChannelKindRef.current === 'spotify'
+        ) {
           setMediaError('Không tải được bài tiếp theo. Bạn thử bấm chuyển bài lại nhé.');
         }
       } finally {
@@ -1351,6 +1653,8 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       triggerTrackSlide,
     ]
   );
+
+  playSpotifyTrackAtRef.current = playSpotifyTrackAt;
 
   const playYouTubeChannelTrackAt = useCallback(
     (
@@ -1440,7 +1744,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
             } else {
               ytPlayerRef.current.previousVideo?.();
             }
-            ytPlayerRef.current.unMute?.();
+            if (volumeRef.current > 0) ytPlayerRef.current.unMute?.();
             ytPlayerRef.current.playVideo();
             setIsPlaying(true);
             return true;
@@ -1498,6 +1802,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       if (
         currentChannel.kind === 'youtube' &&
         activeYouTubeMedia?.type === 'video' &&
+        !activeYouTubeMedia.isCustom &&
         currentYouTubeQueue.length > 1
       ) {
         const nextStep = resolveYouTubeTrackStep(
@@ -1539,24 +1844,69 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
   // Handle YouTube embed errors (Error 101/150): auto-skip to next playable track
   useEffect(() => {
     onYouTubeErrorRef.current = () => {
-      // 1. Spotify fallback video IDs
-      const nextCandidate = fallbackVideoIdsRef.current.shift();
-      if (nextCandidate && ytPlayerRef.current && ytReadyRef.current) {
-        try {
-          ytPlayerIdRef.current = `video:${nextCandidate}`;
-          ytPlayerRef.current.loadVideoById(nextCandidate);
-          ytPlayerRef.current.unMute?.();
-          ytPlayerRef.current.playVideo();
-          return;
-        } catch {
-          // Fall through
+      if (
+        currentChannelKindRef.current !== 'youtube' &&
+        currentChannelKindRef.current !== 'spotify'
+      ) {
+        return;
+      }
+
+      // 1. Spotify fallback video IDs — only consume on Spotify channel and persist winning candidate
+      if (currentChannel.kind === 'spotify') {
+        const nextCandidate = fallbackVideoIdsRef.current.shift();
+        if (nextCandidate && ytPlayerRef.current && ytReadyRef.current) {
+          try {
+            ytPlayerIdRef.current = `video:${nextCandidate}`;
+            setState((prev) => {
+              const base = prev.spotifyResolved;
+              if (!base) return prev;
+              const nextTracks = base.tracks
+                ? base.tracks.map((t, i) =>
+                    i === spotifyTrackIdx ? { ...t, youtubeVideoId: nextCandidate } : t
+                  )
+                : undefined;
+              const updated: SpotifyResolvedInfo = {
+                ...base,
+                youtubeVideoId: nextCandidate,
+                tracks: nextTracks,
+              };
+              return {
+                ...prev,
+                spotifyResolved: updated,
+                spotifyQueue: prev.spotifyQueue.map((q) =>
+                  q.shareUrl === updated.shareUrl ? updated : q
+                ),
+              };
+            });
+            ytPlayerRef.current.loadVideoById(nextCandidate);
+            if (volumeRef.current > 0) ytPlayerRef.current.unMute?.();
+            ytPlayerRef.current.playVideo();
+            return;
+          } catch {
+            // Fall through
+          }
         }
       }
 
-      // 2. YouTube channel queue auto-skip on embed-blocked video
+      // 2. Spotify playlist auto-skip when all candidate video IDs for this track are embed-blocked
+      if (currentChannel.kind === 'spotify' && spotifyTracks.length > 1) {
+        failedSpotifyTrackIdxsRef.current.add(spotifyTrackIdx);
+        const nextUntried = findNextUntriedIndex(
+          spotifyTracks.length,
+          spotifyTrackIdx,
+          failedSpotifyTrackIdxsRef.current
+        );
+        if (nextUntried !== null) {
+          void playSpotifyTrackAtRef.current(nextUntried, 1);
+          return;
+        }
+      }
+
+      // 3. YouTube channel queue auto-skip on embed-blocked video
       if (
         currentChannel.kind === 'youtube' &&
         activeYouTubeMedia?.type === 'video' &&
+        !activeYouTubeMedia.isCustom &&
         currentYouTubeQueue.length > 1
       ) {
         failedYtIdsRef.current.add(activeYouTubeMedia.id);
@@ -1587,6 +1937,8 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
     currentChannel.kind,
     currentYouTubeQueue,
     playYouTubeChannelTrackAt,
+    spotifyTrackIdx,
+    spotifyTracks.length,
   ]);
 
   const handlePrevTrack = () => {
@@ -1685,6 +2037,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       };
     });
     currentChannelKindRef.current = 'youtube';
+    fallbackVideoIdsRef.current = [];
     pauseAudio();
     stopRain();
     ensureAndPlayYouTube({ type: 'video', id: item.videoId });
@@ -1725,6 +2078,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       };
     });
     currentChannelKindRef.current = 'youtube';
+    fallbackVideoIdsRef.current = [];
     pauseAudio();
     stopRain();
     ensureAndPlayYouTube({
@@ -1798,11 +2152,15 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       setSpotifyInputError(parsed.error);
       return;
     }
+    const applyReqId = ++spotifyApplyReqIdRef.current;
+    playTrackRequestIdRef.current += 1;
+    failedSpotifyTrackIdxsRef.current.clear();
     setSpotifyInputError(null);
     setMediaError(null);
     setIsResolvingSpotify(true);
     currentChannelKindRef.current = 'spotify';
     userManuallyPausedRef.current = false;
+    wantPlayRef.current = true;
     pauseAudio();
     stopRain();
     pauseYouTube();
@@ -1811,6 +2169,8 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       ...prev,
       channelId: 'spotify',
       customSpotifyUrl: parsed.shareUrl,
+      spotifyResolved:
+        prev.spotifyResolved?.shareUrl === parsed.shareUrl ? prev.spotifyResolved : null,
       isCollapsed: false,
       viewMode: 'expanded',
     }));
@@ -1829,6 +2189,12 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ shareUrl: parsed.shareUrl, type: parsed.type }),
       });
+      if (
+        applyReqId !== spotifyApplyReqIdRef.current ||
+        currentChannelKindRef.current !== 'spotify'
+      ) {
+        return;
+      }
       if (res.ok) {
         const data = (await res.json()) as {
           title?: string;
@@ -1838,6 +2204,12 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
           youtubeVideoIds?: string[];
           tracks?: SpotifyTrackItem[];
         };
+        if (
+          applyReqId !== spotifyApplyReqIdRef.current ||
+          currentChannelKindRef.current !== 'spotify'
+        ) {
+          return;
+        }
         if (Array.isArray(data.youtubeVideoIds)) {
           fallbackVideoIdsRef.current = data.youtubeVideoIds.slice(1);
         }
@@ -1857,6 +2229,12 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         }));
         if (data.youtubeVideoId) {
           ensureAndPlayYouTube({ type: 'video', id: data.youtubeVideoId });
+        } else if (resolved.tracks && resolved.tracks.length > 0) {
+          void playSpotifyTrackAtRef.current(
+            resolved.tracks.length > 1 ? 1 : 0,
+            undefined,
+            resolved
+          );
         }
       } else {
         setMediaError('Không tải được danh sách phát Spotify này. Vui lòng kiểm tra lại link.');
@@ -1871,6 +2249,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         }));
       }
     } catch {
+      if (applyReqId !== spotifyApplyReqIdRef.current) return;
       const fallbackEntry: SpotifyResolvedInfo = {
         shareUrl: parsed.shareUrl,
         title: parsed.type === 'playlist' ? 'Spotify Playlist' : 'Spotify Track',
@@ -1882,8 +2261,63 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
         spotifyQueue: upsertSpotifyQueue(prev.spotifyQueue, fallbackEntry),
       }));
     } finally {
-      setIsResolvingSpotify(false);
+      if (applyReqId === spotifyApplyReqIdRef.current) {
+        setIsResolvingSpotify(false);
+      }
     }
+  };
+
+  const handleRemoveSpotifyQueueItem = (shareUrl: string) => {
+    const remaining = state.spotifyQueue.filter((item) => item.shareUrl !== shareUrl);
+    const removingCurrent = state.customSpotifyUrl.trim() === shareUrl;
+    if (removingCurrent && remaining.length === 0) {
+      playTrackRequestIdRef.current += 1;
+      spotifyApplyReqIdRef.current += 1;
+      setIsResolvingSpotify(false);
+      if (currentChannel.kind === 'spotify') {
+        pauseYouTube();
+        setIsPlaying(false);
+      }
+      setSpotifyDraft('');
+      setState((prev) => ({
+        ...prev,
+        customSpotifyUrl: '',
+        spotifyResolved: null,
+        spotifyQueue: [],
+      }));
+      return;
+    }
+    if (removingCurrent && remaining.length > 0) {
+      const nextItem = remaining[0];
+      setSpotifyDraft(nextItem.shareUrl);
+      setState((prev) => ({
+        ...prev,
+        customSpotifyUrl: nextItem.shareUrl,
+        spotifyResolved: nextItem,
+        spotifyQueue: remaining,
+      }));
+      if (currentChannel.kind === 'spotify') {
+        const nextActive = resolveSpotifyActiveTrack(nextItem);
+        if (nextActive.videoId && isPlaying) {
+          ensureAndPlayYouTube({ type: 'video', id: nextActive.videoId });
+        } else {
+          pauseYouTube();
+          setIsPlaying(false);
+        }
+      }
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      spotifyQueue: remaining,
+    }));
+  };
+
+  const handleRemoveYouTubeHistoryItem = (videoId: string) => {
+    setState((prev) => ({
+      ...prev,
+      youtubeHistory: prev.youtubeHistory.filter((item) => item.videoId !== videoId),
+    }));
   };
 
   const handleShareSpotify = async () => {
@@ -1901,7 +2335,10 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
       await navigator.clipboard.writeText(activeSpotifyMedia.shareUrl);
       setShareNotice('Đã sao chép link!');
       window.setTimeout(() => setShareNotice(null), 2500);
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
       try {
         await navigator.clipboard.writeText(shareText);
         setShareNotice('Đã sao chép link!');
@@ -1929,6 +2366,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
 
   return (
     <aside
+      ref={asideRef}
       aria-label="Góc chill phát nhạc ôn thi"
       className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-4 z-40 max-w-[calc(100vw-2rem)]"
     >
@@ -2026,11 +2464,26 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                 whileTap={{ scale: 0.86 }}
                 transition={SPRING_ISLAND_BOUNCE}
                 onClick={() => (isPlaying ? stopAllPlayback(true) : void startCurrentChannel())}
-                aria-label={isPlaying ? 'Tạm dừng nhạc' : 'Phát nhạc Góc chill'}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--color-rose-med)] text-white hover:bg-[var(--color-rose-med-hover)]"
+                aria-label={isBusyLoading ? 'Đang tải nhạc' : isPlaying ? 'Tạm dừng nhạc' : 'Phát nhạc Góc chill'}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-white transition-colors ${
+                  currentChannel.kind === 'spotify'
+                    ? 'bg-[var(--color-sage-med)] hover:opacity-90'
+                    : 'bg-[var(--color-rose-med)] hover:bg-[var(--color-rose-med-hover)]'
+                }`}
               >
                 <AnimatePresence mode="wait" initial={false}>
-                  {isPlaying ? (
+                  {isBusyLoading ? (
+                    <motion.span
+                      key="pill-loading"
+                      initial={{ scale: 0.6, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={{ scale: 0.6, opacity: 0 }}
+                      transition={SPRING_ISLAND_BOUNCE}
+                      className="inline-flex"
+                    >
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    </motion.span>
+                  ) : isPlaying ? (
                     <motion.span
                       key="pill-pause"
                       initial={{ scale: 0.55, opacity: 0, rotate: -25 }}
@@ -2190,11 +2643,26 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                     whileTap={{ scale: 0.86 }}
                     transition={SPRING_ISLAND_BOUNCE}
                     onClick={() => (isPlaying ? stopAllPlayback(true) : void startCurrentChannel())}
-                    aria-label={isPlaying ? 'Dừng nhạc' : 'Phát nhạc'}
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--color-rose-med)] text-white hover:bg-[var(--color-rose-med-hover)]"
+                    aria-label={isBusyLoading ? 'Đang tải nhạc' : isPlaying ? 'Dừng nhạc' : 'Phát nhạc'}
+                    className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white transition-colors ${
+                      currentChannel.kind === 'spotify'
+                        ? 'bg-[var(--color-sage-med)] hover:opacity-90'
+                        : 'bg-[var(--color-rose-med)] hover:bg-[var(--color-rose-med-hover)]'
+                    }`}
                   >
                     <AnimatePresence mode="wait" initial={false}>
-                      {isPlaying ? (
+                      {isBusyLoading ? (
+                        <motion.span
+                          key="mini-loading"
+                          initial={{ scale: 0.6, opacity: 0 }}
+                          animate={{ scale: 1, opacity: 1 }}
+                          exit={{ scale: 0.6, opacity: 0 }}
+                          transition={SPRING_ISLAND_BOUNCE}
+                          className="inline-flex"
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        </motion.span>
+                      ) : isPlaying ? (
                         <motion.span
                           key="mini-pause"
                           initial={{ scale: 0.55, opacity: 0, rotate: -25 }}
@@ -2489,9 +2957,9 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                 })}
               </div>
 
-              {/* Controls: Play/Pause, Prev/Next, Volume */}
+              {/* Controls: Play/Pause, Prev/Next, Mute + Volume % */}
               {!useSpotifyEmbed && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--color-surface-soft)] px-3 py-2">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--color-surface-soft)] px-2.5 py-2">
                   <div className="flex items-center gap-1">
                     <motion.button
                       type="button"
@@ -2513,9 +2981,18 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                       onClick={() =>
                         isPlaying ? stopAllPlayback(true) : void startCurrentChannel()
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-rose-med)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--color-rose-med-hover)] whitespace-nowrap"
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap ${
+                        currentChannel.kind === 'spotify'
+                          ? 'bg-[var(--color-sage-med)] hover:opacity-90'
+                          : 'bg-[var(--color-rose-med)] hover:bg-[var(--color-rose-med-hover)]'
+                      }`}
                     >
-                      {isPlaying ? (
+                      {isBusyLoading ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          <span>Đang tải</span>
+                        </>
+                      ) : isPlaying ? (
                         <>
                           <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Dừng</span>
@@ -2539,18 +3016,37 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                     >
                       <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
                     </motion.button>
-                    {currentChannel.kind === 'youtube' &&
+                    {currentChannel.kind === 'spotify' && spotifyTracks.length > 1 ? (
+                      <span className="ml-0.5 rounded-md bg-[var(--color-sage-tint)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--color-sage-med)]">
+                        {spotifyTrackIdx + 1}/{spotifyTracks.length}
+                      </span>
+                    ) : currentChannel.kind === 'youtube' &&
                       activeYouTubeMedia?.type === 'video' &&
-                      currentYouTubeQueue.length > 1 && (
-                        <span className="ml-1 rounded-md bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--color-ink-muted)]">
-                          {currentYouTubeTrackIdx + 1}/{currentYouTubeQueue.length}
-                        </span>
-                      )}
+                      currentYouTubeQueue.length > 1 ? (
+                      <span className="ml-0.5 rounded-md bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--color-ink-muted)]">
+                        {currentYouTubeTrackIdx + 1}/{currentYouTubeQueue.length}
+                      </span>
+                    ) : null}
                   </div>
 
                   {!((showYouTubeFrame || currentChannel.kind === 'audio') && isIOS) && (
-                    <label className="flex items-center gap-1.5 text-xs text-[var(--color-ink-muted)]">
-                      <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <div className="flex items-center gap-1 text-xs text-[var(--color-ink-muted)]">
+                      <button
+                        type="button"
+                        onClick={handleToggleMute}
+                        aria-label={state.volume === 0 ? 'Bật tiếng Góc chill' : 'Tắt tiếng Góc chill'}
+                        aria-pressed={state.volume === 0}
+                        title={state.volume === 0 ? 'Bật lại âm lượng' : 'Tắt tiếng nhanh'}
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--color-ink-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-ink)]"
+                      >
+                        {state.volume === 0 ? (
+                          <VolumeX className="h-3.5 w-3.5 text-[var(--color-rose-med)]" aria-hidden="true" />
+                        ) : state.volume < 50 ? (
+                          <Volume1 className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
                       <input
                         type="range"
                         min={0}
@@ -2563,74 +3059,50 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                           }))
                         }
                         aria-label="Âm lượng Góc chill"
-                        className="w-20 accent-[var(--color-rose-med)]"
+                        className={`w-16 sm:w-20 ${
+                          currentChannel.kind === 'spotify'
+                            ? 'accent-[var(--color-sage-med)]'
+                            : 'accent-[var(--color-rose-med)]'
+                        }`}
                       />
-                    </label>
+                      <span className="w-7 text-right text-[10px] font-semibold tabular-nums text-[var(--color-ink-muted)]">
+                        {state.volume}%
+                      </span>
+                    </div>
                   )}
                 </div>
               )}
 
-          {/* Expanded Link Card, Errors & Toggles */}
-              <div className="mt-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)]/60 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div
-                    role="tablist"
-                    aria-label="Nguồn gắn link nhạc"
-                    className="inline-flex rounded-lg bg-[var(--color-surface)] p-0.5 border border-[var(--color-border-warm)]"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={linkTab === 'youtube'}
-                      onClick={() => setLinkTab('youtube')}
-                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                        linkTab === 'youtube'
-                          ? 'bg-[var(--color-rose-tint)] text-[var(--color-rose-med)]'
-                          : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
-                      }`}
-                    >
-                      <Youtube className="h-3 w-3" aria-hidden="true" />
-                      <span>YouTube</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={linkTab === 'spotify'}
-                      onClick={() => setLinkTab('spotify')}
-                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                        linkTab === 'spotify'
-                          ? 'bg-[var(--color-sage-tint)] text-[var(--color-sage-med)]'
-                          : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
-                      }`}
-                    >
-                      <Disc3 className="h-3 w-3" aria-hidden="true" />
-                      <span>Spotify</span>
-                    </button>
+              {/* Auto-synced Source Panel — matches the selected channel above with zero split-tab confusion */}
+              {currentChannel.kind === 'youtube' ? (
+                <div className="mt-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)]/60 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--color-rose-med)]">
+                      <Youtube className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>YouTube · {currentChannel.label}</span>
+                    </span>
+                    {channelCustomYouTubeUrl && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleClearChannelCustomYouTube}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] hover:underline"
+                        >
+                          <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                          <span>List kênh</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleResetCustomYouTube}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-rose-med)] hover:underline"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>Xương Rồng</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  {linkTab === 'youtube' && channelCustomYouTubeUrl && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleClearChannelCustomYouTube}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] hover:underline"
-                      >
-                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                        <span>List kênh</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleResetCustomYouTube}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-rose-med)] hover:underline"
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        <span>Xương Rồng</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {linkTab === 'youtube' ? (
                   <div className="mt-2.5 space-y-2.5">
                     {currentChannel.kind === 'youtube' &&
                       !channelCustomYouTubeUrl &&
@@ -2808,22 +3280,43 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                           </p>
                           <div className="max-h-24 space-y-0.5 overflow-y-auto">
                             {filteredYtHistory.map((item) => (
-                              <button
+                              <div
                                 key={item.videoId}
-                                type="button"
-                                onClick={() => handlePlayYouTubeItem(item)}
-                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[11px] text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
+                                className="flex items-center gap-1 rounded-lg hover:bg-[var(--color-surface-soft)]"
                               >
-                                <span className="truncate">{item.title}</span>
-                                <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePlayYouTubeItem(item)}
+                                  className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2 py-1 text-left text-[11px] text-[var(--color-ink-muted)] transition-colors hover:text-[var(--color-ink)]"
+                                >
+                                  <span className="truncate">{item.title}</span>
+                                  <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveYouTubeHistoryItem(item.videoId)}
+                                  aria-label={`Gỡ ${item.title} khỏi lịch sử`}
+                                  title="Gỡ khỏi lịch sử"
+                                  className="mr-1 rounded p-1 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-rose-med)]"
+                                >
+                                  <X className="h-2.5 w-2.5" aria-hidden="true" />
+                                </button>
+                              </div>
                             ))}
                           </div>
                         </div>
                       );
                     })()}
                   </div>
-                ) : (
+                </div>
+              ) : currentChannel.kind === 'spotify' ? (
+                <div className="mt-3 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)]/60 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--color-sage-med)]">
+                      <Disc3 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Spotify · Thuần âm thanh</span>
+                    </span>
+                  </div>
                   <div className="mt-2.5 space-y-2.5">
                     <form onSubmit={(e) => void handleApplySpotifyLink(e)} className="space-y-1.5">
                       <div className="flex items-center gap-1.5 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-1 focus-within:border-[var(--color-sage-med)]">
@@ -2856,7 +3349,8 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
 
                     {activeSpotifyMedia ? (
                       <>
-                        {state.spotifyResolved?.youtubeVideoId ? (
+                        {state.spotifyResolved &&
+                        (state.spotifyResolved.youtubeVideoId || spotifyTracks.length > 0) ? (
                           <div className="flex items-center gap-2.5 overflow-hidden rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-2.5">
                             {state.spotifyResolved.thumbnailUrl && (
                               <motion.img
@@ -2968,7 +3462,7 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                           );
                         })()}
 
-                        {state.spotifyQueue.length > 1 && (
+                        {state.spotifyQueue.length > 0 && (
                           <div className="space-y-1 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface)] p-2">
                             <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-ink-muted)]">
                               Danh sách Spotify đã lưu ({state.spotifyQueue.length})
@@ -2977,19 +3471,36 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                               {state.spotifyQueue.map((item) => {
                                 const isCurrent = item.shareUrl === state.customSpotifyUrl;
                                 return (
-                                  <button
+                                  <div
                                     key={item.shareUrl}
-                                    type="button"
-                                    onClick={() => selectSpotifyQueueItem(item)}
-                                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[11px] transition-colors ${
+                                    className={`flex items-center gap-1 rounded-lg transition-colors ${
                                       isCurrent
-                                        ? 'bg-[var(--color-sage-tint)] font-semibold text-[var(--color-sage-med)]'
-                                        : 'text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]'
+                                        ? 'bg-[var(--color-sage-tint)]'
+                                        : 'hover:bg-[var(--color-surface-soft)]'
                                     }`}
                                   >
-                                    <span className="truncate">{item.title}</span>
-                                    {isCurrent && <span className="shrink-0 text-[10px]">Đang chọn</span>}
-                                  </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => selectSpotifyQueueItem(item)}
+                                      className={`flex min-w-0 flex-1 items-center justify-between gap-2 px-2 py-1 text-left text-[11px] ${
+                                        isCurrent
+                                          ? 'font-semibold text-[var(--color-sage-med)]'
+                                          : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]'
+                                      }`}
+                                    >
+                                      <span className="truncate">{item.title}</span>
+                                      {isCurrent && <span className="shrink-0 text-[10px]">Đang chọn</span>}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveSpotifyQueueItem(item.shareUrl)}
+                                      aria-label={`Gỡ ${item.title} khỏi danh sách đã lưu`}
+                                      title="Gỡ khỏi danh sách đã lưu"
+                                      className="mr-1 rounded p-1 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-rose-med)]"
+                                    >
+                                      <X className="h-2.5 w-2.5" aria-hidden="true" />
+                                    </button>
+                                  </div>
                                 );
                               })}
                             </div>
@@ -3045,8 +3556,32 @@ export const ChillMiniPlayer: React.FC<ChillMiniPlayerProps> = ({
                       </p>
                     )}
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-surface-soft)]/60 px-3 py-2.5">
+                  <span className="text-[11px] text-[var(--color-ink-muted)]">
+                    Đổi nguồn nhạc riêng:
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectChannel('hoc-dem')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-rose-med)] hover:bg-[var(--color-rose-tint)]"
+                    >
+                      <Youtube className="h-3 w-3" aria-hidden="true" />
+                      <span>YouTube</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectChannel('spotify')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-sage-med)] hover:bg-[var(--color-sage-tint)]"
+                    >
+                      <Disc3 className="h-3 w-3" aria-hidden="true" />
+                      <span>Spotify</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {mediaError && (
                 <div className="mt-2.5 rounded-xl bg-[var(--color-amber-tint)] p-2.5 text-[11px] leading-relaxed text-[var(--color-amber-med)]">

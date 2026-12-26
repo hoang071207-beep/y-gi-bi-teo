@@ -97,6 +97,10 @@ function pickWeakestBucket(buckets: AccuracyBucket[]): AccuracyBucket | null {
   return null;
 }
 
+export function isClinicSessionQuizId(quizId: string): boolean {
+  return quizId.startsWith('clinic-reexam-') || quizId.startsWith('clinic-retry-');
+}
+
 export function computeWeaknessAnalytics(
   scoreHistory: ScoreHistoryEntry[],
   mistakes: MistakeCase[]
@@ -105,6 +109,7 @@ export function computeWeaknessAnalytics(
     ['Toán học', createEmptyBucket('Toán học', 'Toán học')],
     ['Hóa học', createEmptyBucket('Hóa học', 'Hóa học')],
     ['Sinh học', createEmptyBucket('Sinh học', 'Sinh học')],
+    ['Tiếng Anh', createEmptyBucket('Tiếng Anh', 'Tiếng Anh')],
     ['Khác', createEmptyBucket('Khác', 'Khác')],
   ]);
 
@@ -123,7 +128,7 @@ export function computeWeaknessAnalytics(
   >();
 
   for (const entry of scoreHistory) {
-    if (!entry.quizId.startsWith('clinic-reexam-')) {
+    if (!isClinicSessionQuizId(entry.quizId)) {
       const topicKey = entry.quizTitle.trim() || entry.quizId;
       const existingTopic = topicMap.get(topicKey) ?? {
         subject: entry.subject,
@@ -178,10 +183,14 @@ export function computeWeaknessAnalytics(
     diagnosisMap.set(m.diagnosis, (diagnosisMap.get(m.diagnosis) ?? 0) + 1);
   }
 
+  const englishBucket = finalizeBucket(subjectMap.get('Tiếng Anh')!);
   const otherBucket = finalizeBucket(subjectMap.get('Khác')!);
   const bySubject: AccuracyBucket[] = CORE_SUBJECTS.map((subj) =>
     finalizeBucket(subjectMap.get(subj)!)
   );
+  if (englishBucket.questionCount > 0 || englishBucket.activeMistakeCount > 0) {
+    bySubject.push(englishBucket);
+  }
   if (otherBucket.questionCount > 0 || otherBucket.activeMistakeCount > 0) {
     bySubject.push(otherBucket);
   }
@@ -245,7 +254,7 @@ export function computeB00Estimate(
 
   const subjects: B00SubjectScore[] = coreSubjects.map((subj) => {
     const entries = scoreHistory.filter(
-      (e) => e.subject === subj && !e.quizId.startsWith('clinic-reexam-')
+      (e) => e.subject === subj && !isClinicSessionQuizId(e.quizId)
     );
     if (entries.length === 0) {
       return { subject: subj, latestScore: null, bestScore: null };

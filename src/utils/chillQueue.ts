@@ -83,3 +83,68 @@ export function findNextPlayableTrack(
   }
   return null;
 }
+
+export interface SpotifyTrackLike {
+  title: string;
+  artist: string;
+  youtubeVideoId?: string | null;
+}
+
+export interface SpotifyResolvedLike {
+  youtubeVideoId?: string | null;
+  tracks?: SpotifyTrackLike[];
+  currentTrackIndex?: number;
+}
+
+/**
+ * Resolves the exact active Spotify track index and video ID without leaking track 0's ID
+ * when another playlist track is currently selected and waiting for resolution.
+ */
+export function resolveSpotifyActiveTrack(
+  resolved: SpotifyResolvedLike | null | undefined
+): {
+  trackIndex: number;
+  track: SpotifyTrackLike | null;
+  videoId: string | null;
+} {
+  if (!resolved) {
+    return { trackIndex: 0, track: null, videoId: null };
+  }
+  const tracks = resolved.tracks ?? [];
+  if (tracks.length === 0) {
+    return {
+      trackIndex: 0,
+      track: null,
+      videoId: resolved.youtubeVideoId ?? null,
+    };
+  }
+  const safeIdx = Math.max(
+    0,
+    Math.min(resolved.currentTrackIndex ?? 0, tracks.length - 1)
+  );
+  const track = tracks[safeIdx] ?? null;
+  return {
+    trackIndex: safeIdx,
+    track,
+    videoId: track?.youtubeVideoId ?? null,
+  };
+}
+
+/**
+ * Picks the next untried Spotify track index after an embed error, avoiding infinite loops.
+ */
+export function findNextUntriedIndex(
+  total: number,
+  currentIndex: number,
+  failedIndices: ReadonlySet<number>
+): number | null {
+  if (total <= 1) return null;
+  for (let offset = 1; offset < total; offset++) {
+    const idx = (currentIndex + offset) % total;
+    if (!failedIndices.has(idx)) {
+      return idx;
+    }
+  }
+  return null;
+}
+

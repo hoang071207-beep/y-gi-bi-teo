@@ -62,3 +62,14 @@ test('sanitizeAiExplanation drops unclosed <think> blocks and orphan </think>', 
   assert.equal(sanitizeAiExplanation('<think>đang nghĩ mãi mãi'), '');
   assert.equal(sanitizeAiExplanation('lý luận nội bộ</think>Đáp án: B'), 'Đáp án: B');
 });
+
+test('parseStructuredExplanation recognizes Markdown headings and numbered section prefixes', () => {
+  const raw = `### Đáp án & Bản chất: Chọn A vì lý thuyết chuẩn.
+1. **Loại trừ đáp án sai**: B, C, D không đúng bản chất.
+2) Mẹo nhớ nhanh: Ghi nhớ quy tắc ngắn.`;
+  const sections = parseStructuredExplanation(raw);
+  assert.equal(sections.length, 3);
+  assert.equal(sections[0].label, 'Đáp án & Bản chất');
+  assert.equal(sections[1].label, 'Loại trừ đáp án sai');
+  assert.equal(sections[2].label, 'Mẹo nhớ nhanh');
+});

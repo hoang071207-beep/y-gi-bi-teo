@@ -9,8 +9,12 @@ import type {
 const REVIEW_INTERVAL_HOURS = [24, 72, 168]; // 1 -> 3 -> 7 days
 export const GRADUATION_STREAK = 3;
 
-export function normalizePromptKey(q: Pick<QuizQuestion, 'subject' | 'prompt'>): string {
-  return `${q.subject}|${q.prompt.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+export function normalizePromptKey(
+  q: Pick<QuizQuestion, 'subject' | 'prompt'> & Partial<Pick<QuizQuestion, 'passage'>>
+): string {
+  const base = `${q.subject}|${q.prompt.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+  const passageSnippet = q.passage?.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 140);
+  return passageSnippet ? `${base}|${passageSnippet}` : base;
 }
 
 export function createMistakeCase(params: {
@@ -43,6 +47,8 @@ export function upsertMistakeCase(
     diagnosis: MistakeDiagnosis;
     note?: string;
     now?: Date;
+    /** Keep existing healing streak/status/schedule when editing metadata on an already-saved case. */
+    preserveProgress?: boolean;
   }
 ): MistakeCase[] {
   const now = params.now ?? new Date();
@@ -63,12 +69,16 @@ export function upsertMistakeCase(
     idx === matchIdx
       ? {
           ...m,
+          question: {
+            ...params.question,
+            explanation: params.question.explanation?.trim() || m.question.explanation,
+          },
           userAnswerSummary: params.userAnswerSummary,
           diagnosis: params.diagnosis,
-          note: params.note?.trim() || m.note,
-          consecutiveCorrect: 0,
-          status: 'Đang điều trị',
-          nextReviewAt,
+          note: params.note !== undefined ? params.note.trim() : m.note,
+          consecutiveCorrect: params.preserveProgress ? m.consecutiveCorrect : 0,
+          status: params.preserveProgress ? m.status : 'Đang điều trị',
+          nextReviewAt: params.preserveProgress ? m.nextReviewAt : nextReviewAt,
         }
       : m
   );
@@ -118,7 +128,7 @@ export function filterMistakeCases(
       return false;
     }
     if (q) {
-      const hay = `${item.question.prompt} ${item.note} ${item.diagnosis}`.toLowerCase();
+      const hay = `${item.question.prompt} ${item.question.passage ?? ''} ${item.note} ${item.diagnosis}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;

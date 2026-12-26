@@ -19,7 +19,9 @@ async function startServer() {
     );
     const hasFallbackProviders = Boolean(
       process.env.GROQ_API_KEY?.trim() ||
+        process.env.GROQ_API_KEYS?.trim() ||
         process.env.OPENROUTER_API_KEY?.trim() ||
+        process.env.OPENROUTER_API_KEYS?.trim() ||
         process.env.CEREBRAS_API_KEY?.trim() ||
         process.env.MISTRAL_API_KEY?.trim()
     );
@@ -27,6 +29,7 @@ async function startServer() {
       ok: true,
       hasGeminiKey,
       hasAnyAiKey: hasGeminiKey || hasFallbackProviders,
+      model: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
     });
   });
 
@@ -61,6 +64,10 @@ async function startServer() {
         res.status(500).json({ error: 'Lỗi máy chủ khi giải thích câu hỏi.' });
       }
     }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
   });
 
   if (process.env.NODE_ENV !== 'production') {

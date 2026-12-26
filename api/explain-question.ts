@@ -41,6 +41,41 @@ const MISTRAL_MODELS = ['mistral-small-latest'];
 
 const explainCache = new Map<string, string>();
 const MAX_CACHE_SIZE = 500;
+const RATE_LIMIT_MAX = 120;
+const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+const MAX_PROMPT_LENGTH = 6000;
+const MAX_PASSAGE_LENGTH = 10000;
+const MAX_OPTIONS_CONTEXT_LENGTH = 6000;
+const MAX_ANSWER_SUMMARY_LENGTH = 1000;
+const MAX_SUBJECT_LENGTH = 100;
+const MAX_QUESTION_TYPE_LENGTH = 50;
+
+function consumeRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const existing = rateBuckets.get(key);
+  if (!existing || now >= existing.resetAt) {
+    if (!existing && rateBuckets.size >= 5000) {
+      const oldest = rateBuckets.keys().next().value;
+      if (oldest !== undefined) rateBuckets.delete(oldest);
+    }
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return { allowed: true, retryAfterSeconds: Math.ceil(RATE_LIMIT_WINDOW_MS / 1000) };
+  }
+  if (existing.count >= RATE_LIMIT_MAX) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+    };
+  }
+  existing.count += 1;
+  return {
+    allowed: true,
+    retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+  };
+}
 
 const STRICT_SYSTEM_INSTRUCTION = `Bạn là gia sư chuyên luyện thi đại học khối B (Toán, Hóa, Sinh) tại Việt Nam. Nhiệm vụ duy nhất: viết lời giải SIÊU CHI TIẾT như sách giải chuẩn SGK Việt Nam (chương trình GDPT 2018) cho đúng câu hỏi được giao.
 
@@ -70,6 +105,10 @@ function getSubjectGuidance(subject?: string, questionType?: string): string {
   } else if (s.includes('sinh')) {
     parts.push(
       'Yêu cầu môn Sinh: Giải thích bản chất cơ chế sinh học chuẩn SGK; nếu có tính toán di truyền/ADN/NST/quần thể thì viết rõ công thức, sơ đồ lai ($P \\to G_P \\to F_1$) và từng bước tính đến kết quả.'
+    );
+  } else if (s.includes('anh') || s.includes('english')) {
+    parts.push(
+      'Yêu cầu môn Tiếng Anh: Giải thích rõ cấu trúc ngữ pháp, từ vựng, collocation hoặc trích dẫn câu chứa dẫn chứng trong đoạn văn (nếu có); dịch ngắn gọn sang tiếng Việt và chỉ rõ lý do loại từng phương án sai.'
     );
   }
   if (questionType === 'true_false') {
@@ -148,10 +187,12 @@ function buildCacheKey(
   subject?: string,
   prompt?: string,
   summary?: string,
-  optionsText?: string
+  optionsText?: string,
+  passage?: string
 ): string {
   const norm = (v?: string) => (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  return `${norm(subject)}|${norm(prompt)}|${norm(summary)}|${norm(optionsText)}`;
+  const passagePart = norm(passage).slice(0, 300);
+  return `${norm(subject)}|${norm(prompt)}|${norm(summary)}|${norm(optionsText)}${passagePart ? `|${passagePart}` : ''}`;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -228,24 +269,83 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
   }
 
-  const body = (rawBody ?? {}) as {
-    prompt?: string;
-    correctAnswerSummary?: string;
-    subject?: string;
-    optionsContext?: string;
-    questionType?: string;
-    forceRefresh?: boolean;
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return res.status(400).json({ error: 'Dữ liệu gửi lên không hợp lệ.' });
+  }
+
+  const body = rawBody as {
+    prompt?: unknown;
+    passage?: unknown;
+    correctAnswerSummary?: unknown;
+    subject?: unknown;
+    optionsContext?: unknown;
+    questionType?: unknown;
+    forceRefresh?: unknown;
   };
 
-  if (!body.prompt?.trim()) {
-    return res.status(400).json({ error: 'Thiếu nội dung câu hỏi cần giải thích.' });
+  if (typeof body.prompt !== 'string' || !body.prompt.trim()) {
+    return res.status(400).json({ error: 'Thiếu nội dung câu hỏi cần giải thích (phải là chuỗi văn bản).' });
+  }
+  if (body.passage !== undefined && typeof body.passage !== 'string') {
+    return res.status(400).json({ error: 'Trường passage phải là chuỗi văn bản.' });
+  }
+  if (body.correctAnswerSummary !== undefined && typeof body.correctAnswerSummary !== 'string') {
+    return res.status(400).json({ error: 'Trường correctAnswerSummary phải là chuỗi văn bản.' });
+  }
+  if (body.subject !== undefined && typeof body.subject !== 'string') {
+    return res.status(400).json({ error: 'Trường subject phải là chuỗi văn bản.' });
+  }
+  if (body.optionsContext !== undefined && typeof body.optionsContext !== 'string') {
+    return res.status(400).json({ error: 'Trường optionsContext phải là chuỗi văn bản.' });
+  }
+  if (body.questionType !== undefined && typeof body.questionType !== 'string') {
+    return res.status(400).json({ error: 'Trường questionType phải là chuỗi văn bản.' });
+  }
+  if (body.forceRefresh !== undefined && typeof body.forceRefresh !== 'boolean') {
+    return res.status(400).json({ error: 'Trường forceRefresh phải là giá trị boolean.' });
+  }
+
+  const promptText = body.prompt.trim();
+  const passageText = (body.passage ?? '').trim();
+  const optionsContextText = (body.optionsContext ?? '').trim();
+  const correctAnswerSummaryText = (body.correctAnswerSummary ?? '').trim();
+  const subjectText = (body.subject ?? '').trim();
+  const questionTypeText = (body.questionType ?? '').trim();
+
+  if (
+    promptText.length > MAX_PROMPT_LENGTH ||
+    passageText.length > MAX_PASSAGE_LENGTH ||
+    optionsContextText.length > MAX_OPTIONS_CONTEXT_LENGTH ||
+    correctAnswerSummaryText.length > MAX_ANSWER_SUMMARY_LENGTH ||
+    subjectText.length > MAX_SUBJECT_LENGTH ||
+    questionTypeText.length > MAX_QUESTION_TYPE_LENGTH
+  ) {
+    return res.status(400).json({
+      error: 'Nội dung câu hỏi hoặc phương án vượt quá giới hạn độ dài cho phép.',
+    });
+  }
+
+  const clientIp =
+    getHeader(req, 'x-real-ip')?.trim() ||
+    getHeader(req, 'x-vercel-forwarded-for')?.split(',')[0]?.trim() ||
+    getHeader(req, 'x-forwarded-for')?.split(',')[0]?.trim() ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  const rate = consumeRateLimit(clientIp);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+    return res.status(429).json({
+      code: 'RATE_LIMITED',
+      error: 'Bạn đã hỏi gia sư AI quá nhanh trong giờ này. Vui lòng đợi ít phút rồi thử lại nhé!',
+    });
   }
 
   const cacheKey = `v2|${buildCacheKey(
-    body.subject,
-    body.prompt,
-    body.correctAnswerSummary,
-    body.optionsContext
+    subjectText,
+    promptText,
+    correctAnswerSummaryText,
+    optionsContextText,
+    passageText
   )}`;
   const cached = body.forceRefresh ? undefined : explainCache.get(cacheKey);
   if (cached) {
@@ -285,13 +385,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   }
 
-  const subjectGuidance = getSubjectGuidance(body.subject, body.questionType);
+  const subjectGuidance = getSubjectGuidance(subjectText, questionTypeText);
   const userPrompt = [
-    `Môn: ${body.subject || 'Khối B'}`,
+    `Môn: ${subjectText || 'Khối B'}`,
     subjectGuidance,
-    `Câu hỏi: ${body.prompt.trim()}`,
-    body.optionsContext?.trim() ? `Các phương án:\n${body.optionsContext.trim()}` : '',
-    `Đáp án chuẩn: ${body.correctAnswerSummary || 'Chưa rõ'}`,
+    passageText ? `Ngữ liệu / Đoạn văn kèm theo:\n${passageText}` : '',
+    `Câu hỏi: ${promptText}`,
+    optionsContextText ? `Các phương án:\n${optionsContextText}` : '',
+    `Đáp án chuẩn: ${correctAnswerSummaryText || 'Chưa rõ'}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -320,6 +421,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   };
 
   // Tier 1a: Primary Gemini key × top 2 fast models (strict 7.5s cap each)
+  let primaryGeminiKeyInvalid = false;
   if (geminiKeys.length > 0 && hasTime()) {
     for (const modelName of GEMINI_MODELS.slice(0, 2)) {
       if (!hasTime()) break;
@@ -328,7 +430,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         if (rawExplanation) break;
       } catch (err) {
         console.warn(`explain-question Gemini(${modelName}) failed:`, err instanceof Error ? err.message : err);
-        if (isInvalidKeyError(err)) break;
+        if (isInvalidKeyError(err)) {
+          primaryGeminiKeyInvalid = true;
+          break;
+        }
       }
     }
   }
@@ -360,6 +465,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (!rawExplanation && geminiKeys.length > 0 && hasTime()) {
     for (let kIdx = 0; kIdx < geminiKeys.length; kIdx += 1) {
       if (rawExplanation || !hasTime()) break;
+      if (kIdx === 0 && primaryGeminiKeyInvalid) continue;
       const modelsToTry = kIdx === 0 ? GEMINI_MODELS.slice(2) : GEMINI_MODELS;
       for (const modelName of modelsToTry) {
         if (!hasTime()) break;

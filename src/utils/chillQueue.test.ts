@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   findNextPlayableTrack,
+  findNextUntriedIndex,
+  resolveSpotifyActiveTrack,
   resolveYouTubeTrackStep,
   upsertYouTubeQueueTrack,
   type YouTubeTrackItem,
@@ -65,4 +67,41 @@ test('findNextPlayableTrack skips embed-blocked video IDs cleanly', () => {
 
   failed.add('vidC3333333');
   assert.equal(findNextPlayableTrack(SAMPLE_QUEUE, 'vidA1111111', failed), null);
+});
+
+test('resolveSpotifyActiveTrack does not leak track 0 videoId when another track is unresolved', () => {
+  const resolved = {
+    youtubeVideoId: 'track0Video',
+    currentTrackIndex: 2,
+    tracks: [
+      { title: 'Track 1', artist: 'A', youtubeVideoId: 'track0Video' },
+      { title: 'Track 2', artist: 'B', youtubeVideoId: 'track1Video' },
+      { title: 'Track 3', artist: 'C' },
+    ],
+  };
+  const active = resolveSpotifyActiveTrack(resolved);
+  assert.equal(active.trackIndex, 2);
+  assert.equal(active.track?.title, 'Track 3');
+  assert.equal(active.videoId, null);
+
+  const resolvedTrack2 = resolveSpotifyActiveTrack({
+    ...resolved,
+    currentTrackIndex: 1,
+  });
+  assert.equal(resolvedTrack2.videoId, 'track1Video');
+
+  const singleNoTracks = resolveSpotifyActiveTrack({
+    youtubeVideoId: 'soloVideo11',
+  });
+  assert.equal(singleNoTracks.videoId, 'soloVideo11');
+});
+
+test('findNextUntriedIndex wraps around and stops when all indices failed', () => {
+  const failed = new Set<number>([0, 1]);
+  assert.equal(findNextUntriedIndex(4, 0, failed), 2);
+  failed.add(2);
+  assert.equal(findNextUntriedIndex(4, 2, failed), 3);
+  failed.add(3);
+  assert.equal(findNextUntriedIndex(4, 3, failed), null);
+  assert.equal(findNextUntriedIndex(1, 0, new Set()), null);
 });

@@ -25,7 +25,11 @@ import type {
 } from '../types/study';
 import { getDaysSince, shouldShowBackupReminder } from '../utils/backupReminder';
 import { getClinicStats } from '../utils/clinicLogic';
-import { computeB00Estimate, computeWeaknessAnalytics } from '../utils/weaknessAnalytics';
+import {
+  computeB00Estimate,
+  computeWeaknessAnalytics,
+  isClinicSessionQuizId,
+} from '../utils/weaknessAnalytics';
 import {
   CountUpNumber,
   EASE_SMOOTH,
@@ -157,9 +161,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     setNoteIndex(0);
   };
 
-  const targetExamMs = Date.parse(profile.examDate);
+  const examDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec((profile.examDate || '').trim());
+  const targetExamMs = examDateMatch
+    ? new Date(
+        Number(examDateMatch[1]),
+        Number(examDateMatch[2]) - 1,
+        Number(examDateMatch[3])
+      ).getTime()
+    : Date.parse(profile.examDate);
+  const todayLocalStart = new Date();
+  todayLocalStart.setHours(0, 0, 0, 0);
   const daysRemaining = Number.isFinite(targetExamMs)
-    ? Math.max(0, Math.ceil((targetExamMs - Date.now()) / (1000 * 60 * 60 * 24)))
+    ? Math.max(0, Math.round((targetExamMs - todayLocalStart.getTime()) / (1000 * 60 * 60 * 24)))
     : 0;
   const clinicStats = getClinicStats(mistakes);
   const currentNote = notes[noteIndex % Math.max(notes.length, 1)];
@@ -171,12 +184,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     () => computeB00Estimate(scoreHistory, profile.targetScore),
     [scoreHistory, profile.targetScore]
   );
+  const regularScoreHistory = useMemo(
+    () => scoreHistory.filter((s) => !isClinicSessionQuizId(s.quizId)),
+    [scoreHistory]
+  );
   const showBackupReminder = shouldShowBackupReminder(backupMeta);
   const daysSinceBackup = getDaysSince(
     backupMeta.lastBackupAt || backupMeta.trackingStartedAt
   );
-  const lastBackupText = backupMeta.lastBackupAt
-    ? `Sao lưu gần nhất: ${new Date(backupMeta.lastBackupAt).toLocaleDateString('vi-VN')}`
+  const lastBackupDate = backupMeta.lastBackupAt ? new Date(backupMeta.lastBackupAt) : null;
+  const hasValidLastBackup = Boolean(lastBackupDate && !Number.isNaN(lastBackupDate.getTime()));
+  const lastBackupText = hasValidLastBackup
+    ? `Sao lưu gần nhất: ${lastBackupDate!.toLocaleDateString('vi-VN')}`
     : 'Chưa từng xuất file sao lưu (.json)';
 
   const formattedTimer = `${String(Math.floor(shiftSecondsLeft / 60)).padStart(2, '0')}:${String(
@@ -748,7 +767,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 <div className="flex items-center gap-1 rounded-lg border border-[var(--color-border-warm)] bg-[var(--color-canvas)] px-1.5 py-1">
                   <button
                     type="button"
-                    onClick={() => onChangeShiftMinutes(Math.max(5, shiftMinutes - 5))}
+                    onClick={() => onChangeShiftMinutes(Math.max(1, shiftMinutes - 5))}
                     aria-label="Giảm 5 phút"
                     className="rounded px-2 py-1 text-xs font-semibold text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-ink)]"
                   >
@@ -958,7 +977,15 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteQuiz(quiz.id)}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Xóa bộ đề "${quiz.title}" khỏi kho đề? Hành động này không thể hoàn tác.`
+                            )
+                          ) {
+                            onDeleteQuiz(quiz.id);
+                          }
+                        }}
                         aria-label={`Xóa bộ đề "${quiz.title}"`}
                         className="rounded-lg p-2 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-rose-med)]"
                       >
@@ -1105,12 +1132,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   Theo dõi nhịp tiến bộ qua từng đề đã làm
                 </p>
               </div>
-              {scoreHistory.length > 0 && (
+              {regularScoreHistory.length > 0 && (
                 <p className="text-xs font-semibold text-[var(--color-rose-med)] tabular-nums">
                   TB{' '}
                   {(
-                    scoreHistory.reduce((acc, s) => acc + s.scoreOutOfTen, 0) /
-                    scoreHistory.length
+                    regularScoreHistory.reduce((acc, s) => acc + s.scoreOutOfTen, 0) /
+                    regularScoreHistory.length
                   ).toFixed(2)}
                   /10
                 </p>

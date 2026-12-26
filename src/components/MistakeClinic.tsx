@@ -27,6 +27,7 @@ import {
 } from '../utils/clinicLogic';
 import { parseStructuredExplanation } from '../utils/aiExplainFormat';
 import { MathText } from './MathText';
+import { PassageCard } from './PassageCard';
 import { EASE_SMOOTH, SPRING_SNAPPY } from './MotionPrimitives';
 
 interface MistakeClinicProps {
@@ -46,6 +47,7 @@ const SUBJECT_FILTERS: Array<Subject | 'Tất cả'> = [
   'Sinh học',
   'Hóa học',
   'Toán học',
+  'Tiếng Anh',
   'Khác',
 ];
 
@@ -85,6 +87,13 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
   });
 
   const activeCases = mistakes.filter((m) => m.status === 'Đang điều trị');
+  const scopedFlagged = useMemo(
+    () =>
+      flaggedQuestions.filter(
+        (f) => subjectFilter === 'Tất cả' || f.question.subject === subjectFilter
+      ),
+    [flaggedQuestions, subjectFilter]
+  );
   const quick5Preview = useMemo(
     () =>
       selectQuickClinicQuestions({
@@ -189,22 +198,28 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
           </div>
         </div>
 
-        {flaggedQuestions.length > 0 && (
+        {scopedFlagged.length > 0 && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-warm)] pt-3 text-xs text-[var(--color-ink-muted)]">
             <span className="inline-flex items-center gap-1.5">
               <Flag className="h-3.5 w-3.5 text-[var(--color-amber-med)]" aria-hidden="true" />
               <span>
-                Đang có <strong className="text-[var(--color-ink)]">{flaggedQuestions.length}</strong> câu từng đánh dấu phân vân sẽ được ưu tiên đưa vào lượt khám nhanh.
+                Đang có <strong className="text-[var(--color-ink)]">{scopedFlagged.length}</strong> câu từng đánh dấu phân vân
+                {subjectFilter !== 'Tất cả' ? ` (môn ${subjectFilter})` : ''} sẽ được ưu tiên đưa vào lượt khám nhanh.
               </span>
             </span>
             <button
               type="button"
               onClick={() => {
-                flaggedQuestions.forEach((f) => onClearFlaggedQuestion(f.question.id));
+                const scopeLabel =
+                  subjectFilter !== 'Tất cả'
+                    ? `${scopedFlagged.length} câu phân vân môn ${subjectFilter}`
+                    : `tất cả ${scopedFlagged.length} câu phân vân`;
+                if (!window.confirm(`Xóa dấu phân vân của ${scopeLabel}?`)) return;
+                scopedFlagged.forEach((f) => onClearFlaggedQuestion(f.question.id));
               }}
               className="text-xs font-medium text-[var(--color-ink-muted)] hover:text-[var(--color-rose-med)] hover:underline whitespace-nowrap"
             >
-              Xóa dấu phân vân
+              {subjectFilter !== 'Tất cả' ? `Xóa dấu phân vân (${subjectFilter})` : 'Xóa dấu phân vân'}
             </button>
           </div>
         )}
@@ -371,7 +386,11 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => onDeleteCase(item.id)}
+                    onClick={() => {
+                      if (window.confirm('Xóa ca bệnh này khỏi Bệnh án lỗi sai?')) {
+                        onDeleteCase(item.id);
+                      }
+                    }}
                     aria-label={`Xóa ca bệnh "${item.question.prompt.slice(0, 30)}"`}
                     className="rounded-lg p-1.5 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-soft)] hover:text-[var(--color-rose-med)]"
                   >
@@ -379,9 +398,48 @@ export const MistakeClinic: React.FC<MistakeClinicProps> = ({
                   </button>
                 </div>
 
-                <h3 className="mt-2.5 text-base font-semibold leading-relaxed text-[var(--color-ink)] break-words">
+                {item.question.passage && (
+                  <PassageCard
+                    passage={item.question.passage}
+                    title={item.question.passageTitle}
+                    defaultExpanded={false}
+                    compact
+                    className="mt-3"
+                  />
+                )}
+
+                <h3 className="mt-2.5 whitespace-pre-line text-base font-semibold leading-relaxed text-[var(--color-ink)] break-words">
                   <MathText text={item.question.prompt} />
                 </h3>
+
+                {item.question.type === 'true_false' &&
+                  item.question.subItems &&
+                  item.question.subItems.length > 0 && (
+                    <ul className="mt-2.5 space-y-1.5 rounded-xl border border-[var(--color-border-warm)] bg-[var(--color-canvas)] p-3 text-xs">
+                      {item.question.subItems.map((sub) => (
+                        <li
+                          key={sub.label}
+                          className="flex items-start justify-between gap-3 leading-relaxed text-[var(--color-ink)]"
+                        >
+                          <span className="min-w-0 flex-1 break-words">
+                            <span className="font-semibold text-[var(--color-ink-muted)]">
+                              {sub.label}){' '}
+                            </span>
+                            <MathText text={sub.text} />
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                              sub.isTrue
+                                ? 'bg-[var(--color-sage-tint)] text-[var(--color-sage-med)]'
+                                : 'bg-[var(--color-rose-tint)] text-[var(--color-rose-med)]'
+                            }`}
+                          >
+                            {sub.isTrue ? 'Đúng' : 'Sai'}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
 
                 <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--color-border-warm)] pt-3 text-sm sm:grid-cols-2">
                   <div>

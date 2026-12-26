@@ -79,7 +79,7 @@ html.dark {
 }
 
 @media (max-width: 639px) {
-  input, select, textarea {
+  :where(main, [role="dialog"]) :where(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), select, textarea) {
     font-size: 16px;
   }
 }

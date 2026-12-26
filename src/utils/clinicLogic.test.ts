@@ -150,3 +150,32 @@ test('selects quick clinic questions prioritizing due mistakes, then flagged, th
     ['flagged-1']
   );
 });
+
+test('upsertMistakeCase supports clearing note, refreshing explanation, and preserving streak on metadata edit', () => {
+  const t0 = new Date('2026-12-22T08:00:00Z');
+  let item = createMistakeCase({
+    question: sampleQuestion,
+    userAnswerSummary: 'Chọn B',
+    diagnosis: 'Bị bẫy từ khóa',
+    note: 'Ghi chú cũ',
+    now: t0,
+  });
+  item = recordMistakeReview(item, true, new Date('2026-12-23T08:00:00Z'));
+  item = recordMistakeReview(item, true, new Date('2026-12-24T08:00:00Z'));
+  assert.equal(item.consecutiveCorrect, 2);
+
+  const edited = upsertMistakeCase([item], {
+    question: { ...sampleQuestion, explanation: 'Lời giải mới từ AI' },
+    userAnswerSummary: 'Chọn B',
+    diagnosis: 'Quên lý thuyết',
+    note: '',
+    preserveProgress: true,
+    now: new Date('2026-12-24T09:00:00Z'),
+  });
+  assert.equal(edited.length, 1);
+  assert.equal(edited[0].note, '');
+  assert.equal(edited[0].diagnosis, 'Quên lý thuyết');
+  assert.equal(edited[0].consecutiveCorrect, 2);
+  assert.equal(edited[0].nextReviewAt, item.nextReviewAt);
+  assert.equal(edited[0].question.explanation, 'Lời giải mới từ AI');
+});

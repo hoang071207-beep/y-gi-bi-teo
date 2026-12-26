@@ -2,7 +2,7 @@ import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Moon, Plus, Settings2, Sun } from 'lucide-react';
 import type { ThemeMode } from '../types/study';
-import { ScrollProgressBar, SPRING_SNAPPY } from './MotionPrimitives';
+import { SPRING_SNAPPY } from './MotionPrimitives';
 
 export type ActiveTab = 'overview' | 'studio' | 'runner' | 'clinic' | 'flashcards';
 
@@ -170,7 +170,6 @@ export const TopNav: React.FC<TopNavProps> = ({
           );
         })}
       </nav>
-      <ScrollProgressBar />
     </header>
   );
 };

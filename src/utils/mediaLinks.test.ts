@@ -68,3 +68,43 @@ test('parses valid Spotify playlist, track, and URI links', () => {
   const bad = parseSpotifyUrl('https://youtube.com/watch?v=123');
   assert.equal(bad.ok, false);
 });
+
+test('treats YouTube non-embeddable auto-mix lists (RD/LL/LM) with videoId as single video and parses Spotify embed/user URLs', () => {
+  const rdMix = parseYouTubeUrl(
+    'https://www.youtube.com/watch?v=jfKfPfyJRdk&list=RDjfKfPfyJRdk&start_radio=1'
+  );
+  assert.equal(rdMix.ok, true);
+  if (rdMix.ok) {
+    assert.equal(rdMix.type, 'video');
+    assert.equal(rdMix.id, 'jfKfPfyJRdk');
+  }
+
+  const llList = parseYouTubeUrl('https://www.youtube.com/watch?v=jfKfPfyJRdk&list=LL');
+  assert.equal(llList.ok, true);
+  if (llList.ok) {
+    assert.equal(llList.type, 'video');
+    assert.equal(llList.id, 'jfKfPfyJRdk');
+  }
+
+  const lmList = parseYouTubeUrl('https://www.youtube.com/watch?v=jfKfPfyJRdk&list=LM');
+  assert.equal(lmList.ok, true);
+  if (lmList.ok) {
+    assert.equal(lmList.type, 'video');
+  }
+
+  const embedSp = parseSpotifyUrl('https://open.spotify.com/embed/playlist/37i9dQZF1DX8Uebhn9wzrS');
+  assert.equal(embedSp.ok, true);
+  if (embedSp.ok) {
+    assert.equal(embedSp.type, 'playlist');
+    assert.equal(embedSp.id, '37i9dQZF1DX8Uebhn9wzrS');
+  }
+
+  const userSp = parseSpotifyUrl(
+    'https://open.spotify.com/user/spotify/playlist/37i9dQZF1DX8Uebhn9wzrS'
+  );
+  assert.equal(userSp.ok, true);
+  if (userSp.ok) {
+    assert.equal(userSp.type, 'playlist');
+    assert.equal(userSp.id, '37i9dQZF1DX8Uebhn9wzrS');
+  }
+});
